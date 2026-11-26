@@ -183,6 +183,13 @@ bool tpm_pin_is_service_enabled(const char *service, bool unprivileged_caller, c
         return cfg->enable_polkit;
     }
 
+    /* systemd run0 privilege elevation requires root caller & (enable_polkit || enable_sudo) */
+    if (strcmp(service, "run0") == 0 ||
+        strcmp(service, "systemd-run0") == 0) {
+        if (unprivileged_caller) return false;
+        return cfg->enable_polkit || cfg->enable_sudo;
+    }
+
     if (strcmp(service, "gdm-password") == 0) {
         if (unprivileged_caller) return cfg->enable_lockscreen;
         return cfg->enable_login || cfg->enable_lockscreen;

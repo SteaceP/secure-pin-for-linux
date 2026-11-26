@@ -813,6 +813,7 @@ bool pam_manager_configure_arch_keyring_file(const char *filepath, bool enable) 
     bool had_block = false;
     bool has_unmanaged_gkr = false;
     bool has_unmanaged_kw = false;
+    bool has_unmanaged_kw6 = false;
     char line[1024];
 
     while (fgets(line, sizeof(line), scan)) {
@@ -831,6 +832,7 @@ bool pam_manager_configure_arch_keyring_file(const char *filepath, bool enable) 
             if (*p != '#') {
                 if (strstr(p, "pam_gnome_keyring.so")) has_unmanaged_gkr = true;
                 if (strstr(p, "pam_kwallet5.so")) has_unmanaged_kw = true;
+                if (strstr(p, "pam_kwallet6.so")) has_unmanaged_kw6 = true;
             }
         }
     }
@@ -839,7 +841,7 @@ bool pam_manager_configure_arch_keyring_file(const char *filepath, bool enable) 
     if (!enable && !had_block) {
         return true;
     }
-    if (enable && has_unmanaged_gkr && has_unmanaged_kw && !had_block) {
+    if (enable && has_unmanaged_gkr && has_unmanaged_kw && has_unmanaged_kw6 && !had_block) {
         return true;
     }
 
@@ -896,17 +898,19 @@ bool pam_manager_configure_arch_keyring_file(const char *filepath, bool enable) 
 
         fputs(line, out);
 
-        if (enable && (!has_unmanaged_gkr || !has_unmanaged_kw)) {
+        if (enable && (!has_unmanaged_gkr || !has_unmanaged_kw || !has_unmanaged_kw6)) {
             if (!inserted_auth && is_pam_type_line(line, "auth") && strstr(line, "system-login")) {
                 fprintf(out, "%s\n", KEYRING_BLOCK_BEGIN);
                 if (!has_unmanaged_gkr) fprintf(out, "-auth      optional   pam_gnome_keyring.so\n");
                 if (!has_unmanaged_kw)  fprintf(out, "-auth      optional   pam_kwallet5.so\n");
+                if (!has_unmanaged_kw6) fprintf(out, "-auth      optional   pam_kwallet6.so\n");
                 fprintf(out, "%s\n", KEYRING_BLOCK_END);
                 inserted_auth = true;
             } else if (!inserted_session && is_pam_type_line(line, "session") && strstr(line, "system-login")) {
                 fprintf(out, "%s\n", KEYRING_BLOCK_BEGIN);
                 if (!has_unmanaged_gkr) fprintf(out, "-session   optional   pam_gnome_keyring.so auto_start\n");
                 if (!has_unmanaged_kw)  fprintf(out, "-session   optional   pam_kwallet5.so auto_start\n");
+                if (!has_unmanaged_kw6) fprintf(out, "-session   optional   pam_kwallet6.so auto_start\n");
                 fprintf(out, "%s\n", KEYRING_BLOCK_END);
                 inserted_session = true;
             }

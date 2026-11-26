@@ -34,6 +34,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.11" date="2026-11-26">
+      <description>
+        <p>Release 1.0.11: TPM caching, hierarchy authorization, per-user attempt protection, and GTK4 multi-user management — caches a persistent TPM primary storage key (0x81005450) with transient fallback, adds ownerAuth/lockoutAuth hierarchy password support across CLI and GUI, adds a per-user software failed-attempt guard before triggering chip-wide TPM DA lockout, performs in-place keyring password syncing during pam_sm_chauthtok, adds run0 and KDE Plasma 6 (pam_kwallet6.so) support, aligns tpm-pin-verify helper search paths, adds a direct Sync Keyring button, Enrolled Users management, and gettext i18n in Settings, and removes the deprecated GNOME Shell extension.</p>
+      </description>
+    </release>
     <release version="1.0.10" date="2026-11-24">
       <description>
         <p>Release 1.0.10: Reliability, auditing, and multi-distro polish — detects login password changes via pam_sm_chauthtok and provides one-click sync-keyring re-sealing, adds LOG_AUTHPRIV PAM audit logging, retries transient TPM resume errors, reports UEFI Secure Boot and TPM hierarchy authorization state, fixes openSUSE PAM cleanup, and preserves Arch Linux user PAM opt-out across upgrades.</p>

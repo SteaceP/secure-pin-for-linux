@@ -23,7 +23,7 @@ It integrates with **PAM** (login screen, lock screen, `sudo`, and Polkit), auto
 - **Native GTK4 / Libadwaita Settings App**:
   - Matches the GNOME Settings look and feel (`AdwApplicationWindow` with `ViewStack`, actionable status banners, and About dialog).
   - Configure PIN enrollment, PIN rotation (`Change PIN`), in-app PIN verification (`Test PIN`), remove PIN, per-service toggles (`sudo`, Polkit, login screen, lock screen, keyring auto-unlock), PIN complexity policies (digits-only vs. alphanumeric, sequential/repeating PIN blocking, min/max length), hardware DA lockout thresholds/cooldowns, and an integrated **Diagnostics** tab.
-  - Registers under `Settings;System;Security;` in application launchers and includes a live-status **GNOME Shell Quick Settings** extension (`secure-pin@coderage.pro`).
+  - Registers under `Settings;System;Security;` in application launchers.
 - **Cross-Distribution & Packaging Support**:
   - Debian / Ubuntu (`.deb`, `pam-auth-update` profile).
   - Fedora / RHEL / CentOS (`.rpm`, `system-auth` / `password-auth`).

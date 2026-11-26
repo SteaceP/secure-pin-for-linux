@@ -120,6 +120,129 @@ static bool read_meta_flags(const char *meta_path, bool system_dir, uint32_t *fl
     return ok;
 }
 
+static bool write_user_meta_flags(uid_t uid, const tpm_pin_config_t *cfg, uint32_t flags) {
+    bool sys_dir = is_system_data_dir(cfg);
+    char dir_path[512];
+    get_user_dir_path(uid, cfg, dir_path, sizeof(dir_path));
+
+    int dir_dfd = open(dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_dfd < 0) return false;
+
+    struct stat dst;
+    if (fstat(dir_dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) ||
+        (dst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        close(dir_dfd);
+        return false;
+    }
+    bool owner_ok = sys_dir ? (dst.st_uid == 0) : (dst.st_uid == 0 || dst.st_uid == geteuid());
+    if (!owner_ok) {
+        close(dir_dfd);
+        return false;
+    }
+
+    char meta_tmp_name[128];
+    snprintf(meta_tmp_name, sizeof(meta_tmp_name), "sealed.meta.tmp.%d", (int)getpid());
+    unlinkat(dir_dfd, meta_tmp_name, 0);
+
+    int mfd = openat(dir_dfd, meta_tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (mfd < 0) {
+        close(dir_dfd);
+        return false;
+    }
+
+    tpm_sealed_meta_t meta;
+    meta.magic = TPM_PIN_MAGIC;
+    meta.version = TPM_PIN_VERSION;
+    meta.flags = flags;
+
+    bool ok = false;
+    if (write(mfd, &meta, sizeof(meta)) == (ssize_t)sizeof(meta) &&
+        fchmod(mfd, 0644) == 0 && fsync(mfd) == 0) {
+        close(mfd);
+        if (renameat(dir_dfd, meta_tmp_name, dir_dfd, "sealed.meta") == 0) {
+            ok = true;
+        } else {
+            unlinkat(dir_dfd, meta_tmp_name, 0);
+        }
+    } else {
+        close(mfd);
+        unlinkat(dir_dfd, meta_tmp_name, 0);
+    }
+
+    (void)fsync(dir_dfd);
+    close(dir_dfd);
+    return ok;
+}
+
+uint32_t tpm_pin_get_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg) {
+    tpm_pin_config_t local_cfg;
+    if (!cfg) {
+        tpm_pin_config_load(NULL, &local_cfg);
+        cfg = &local_cfg;
+    }
+
+    bool sys_dir = is_system_data_dir(cfg);
+    char meta_path[512];
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+    uint32_t meta_flags = 0;
+    if (read_meta_flags(meta_path, sys_dir, &meta_flags)) {
+        return (meta_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
+    }
+    return 0;
+}
+
+bool tpm_pin_reset_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg) {
+    tpm_pin_config_t local_cfg;
+    if (!cfg) {
+        tpm_pin_config_load(NULL, &local_cfg);
+        cfg = &local_cfg;
+    }
+
+    if (!tpm_pin_user_is_enrolled(uid, cfg)) {
+        return false;
+    }
+
+    bool sys_dir = is_system_data_dir(cfg);
+    char meta_path[512];
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+    uint32_t flags = 0;
+    if (!read_meta_flags(meta_path, sys_dir, &flags)) {
+        bool pcr7_bound = false;
+        bool keyring_saved = false;
+        if (!tpm_pin_get_user_enrollment_flags(uid, cfg, &pcr7_bound, &keyring_saved)) {
+            return false;
+        }
+        flags = (pcr7_bound ? FLAG_PCR7_BOUND : 0) |
+                (keyring_saved ? FLAG_KEYRING_PWD_STORED : 0);
+    }
+
+    flags &= ~META_FAIL_COUNT_MASK;
+    return write_user_meta_flags(uid, cfg, flags);
+}
+
+static void set_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg, uint32_t count) {
+    if (!cfg) return;
+    if (count > 0xFFFFU) count = 0xFFFFU;
+
+    bool sys_dir = is_system_data_dir(cfg);
+    char meta_path[512];
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+    uint32_t flags = 0;
+    if (!read_meta_flags(meta_path, sys_dir, &flags)) {
+        bool pcr7_bound = false;
+        bool keyring_saved = false;
+        if (!tpm_pin_get_user_enrollment_flags(uid, cfg, &pcr7_bound, &keyring_saved)) {
+            return;
+        }
+        flags = (pcr7_bound ? FLAG_PCR7_BOUND : 0) |
+                (keyring_saved ? FLAG_KEYRING_PWD_STORED : 0);
+    }
+
+    uint32_t low_flags = flags & (FLAG_PCR7_BOUND | FLAG_KEYRING_PWD_STORED | FLAG_KEYRING_PWD_STALE);
+    uint32_t new_flags = low_flags | ((count << META_FAIL_COUNT_SHIFT) & META_FAIL_COUNT_MASK);
+    (void)write_user_meta_flags(uid, cfg, new_flags);
+}
+
 static int ensure_owned_dir(const char *path, mode_t mode) {
     if (mkdir(path, mode) != 0 && errno != EEXIST) {
         return -1;
@@ -578,6 +701,19 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
         return false;
     }
 
+    uint32_t max_user_tries = (cfg->da_max_tries > 0) ? cfg->da_max_tries : 5;
+    uint32_t cur_fails = tpm_pin_get_user_failed_tries(uid, cfg);
+    if (cur_fails >= max_user_tries) {
+        tpm_pin_zero(&priv, sizeof(priv));
+        tpm_pin_zero(&pub, sizeof(pub));
+        tpm_pin_zero(auth, sizeof(auth));
+        free(ciphertext);
+        if (tpm_status_code) {
+            *tpm_status_code = (int)TPM2_RC_LOCKOUT;
+        }
+        return false;
+    }
+
     ESYS_CONTEXT *esys = NULL;
     TSS2_RC rc = tpm_engine_init(cfg->tcti_name, &esys);
     if (rc != TSS2_RC_SUCCESS || !esys) {
@@ -610,9 +746,17 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
     }
 
     if (rc != TSS2_RC_SUCCESS || key_len != TPM_PIN_KEY_LEN) {
+        if (tpm_pin_rc_is_bad_auth((uint32_t)rc) ||
+            (((rc & 0x80U) != 0U) && ((rc & 0xBFU) == (TPM2_RC_AUTH_FAIL & 0xBFU)))) {
+            set_user_failed_tries(uid, cfg, cur_fails + 1);
+        }
         tpm_pin_zero(master_key, sizeof(master_key));
         free(ciphertext);
         return false;
+    }
+
+    if (cur_fails > 0) {
+        set_user_failed_tries(uid, cfg, 0);
     }
 
     uint8_t *plaintext = (uint8_t *)calloc(1, hdr.enc_payload_size + 1);
@@ -887,24 +1031,6 @@ bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg) {
     }
 
     bool sys_dir = is_system_data_dir(cfg);
-    char dir_path[512];
-    get_user_dir_path(uid, cfg, dir_path, sizeof(dir_path));
-
-    int dir_dfd = open(dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_dfd < 0) return false;
-
-    struct stat dst;
-    if (fstat(dir_dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) ||
-        (dst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-        close(dir_dfd);
-        return false;
-    }
-    bool owner_ok = sys_dir ? (dst.st_uid == 0) : (dst.st_uid == 0 || dst.st_uid == geteuid());
-    if (!owner_ok) {
-        close(dir_dfd);
-        return false;
-    }
-
     uint32_t flags = (pcr7_bound ? FLAG_PCR7_BOUND : 0) | FLAG_KEYRING_PWD_STORED;
     char meta_path[512];
     get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
@@ -914,38 +1040,7 @@ bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg) {
     }
     flags |= FLAG_KEYRING_PWD_STALE;
 
-    char meta_tmp_name[128];
-    snprintf(meta_tmp_name, sizeof(meta_tmp_name), "sealed.meta.tmp.%d", (int)getpid());
-    unlinkat(dir_dfd, meta_tmp_name, 0);
-
-    int mfd = openat(dir_dfd, meta_tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (mfd < 0) {
-        close(dir_dfd);
-        return false;
-    }
-
-    tpm_sealed_meta_t meta;
-    meta.magic = TPM_PIN_MAGIC;
-    meta.version = TPM_PIN_VERSION;
-    meta.flags = flags;
-
-    bool ok = false;
-    if (write(mfd, &meta, sizeof(meta)) == (ssize_t)sizeof(meta) &&
-        fchmod(mfd, 0644) == 0 && fsync(mfd) == 0) {
-        close(mfd);
-        if (renameat(dir_dfd, meta_tmp_name, dir_dfd, "sealed.meta") == 0) {
-            ok = true;
-        } else {
-            unlinkat(dir_dfd, meta_tmp_name, 0);
-        }
-    } else {
-        close(mfd);
-        unlinkat(dir_dfd, meta_tmp_name, 0);
-    }
-
-    (void)fsync(dir_dfd);
-    close(dir_dfd);
-    return ok;
+    return write_user_meta_flags(uid, cfg, flags);
 }
 
 bool tpm_pin_sync_keyring_password(uid_t uid, const char *pin, const char *new_password,
@@ -1020,6 +1115,22 @@ bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_sta
         tpm_engine_detect_sysfs_hardware("", "", status);
         snprintf(status->bus_encryption, sizeof(status->bus_encryption),
                  "Active (AES-128-CFB parameter transit encryption)");
+    }
+
+    uint32_t user_fails = status->is_enrolled ? tpm_pin_get_user_failed_tries(uid, cfg) : 0;
+    uint32_t limit = (cfg->da_max_tries > 0) ? cfg->da_max_tries : 5;
+    if (!status->tpm_accessible) {
+        status->failed_tries = user_fails;
+        status->max_tries = limit;
+    }
+    if (user_fails >= limit) {
+        status->is_locked_out = true;
+        if (status->failed_tries < user_fails) {
+            status->failed_tries = user_fails;
+        }
+        if (status->max_tries == 0) {
+            status->max_tries = limit;
+        }
     }
 
     return true;

@@ -169,5 +169,3 @@ install: all
 	install -m 0644 packaging/completions/_tpm-pin-ctl $(DESTDIR)$(DATADIR)/zsh/site-functions/_tpm-pin-ctl
 	install -d $(DESTDIR)$(DATADIR)/fish/vendor_completions.d
 	install -m 0644 packaging/completions/tpm-pin-ctl.fish $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/tpm-pin-ctl.fish
-	install -d $(DESTDIR)$(DATADIR)/gnome-shell/extensions/secure-pin@coderage.pro
-	install -m 0644 gui/gnome-extension/extension.js gui/gnome-extension/metadata.json $(DESTDIR)$(DATADIR)/gnome-shell/extensions/secure-pin@coderage.pro/

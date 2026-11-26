@@ -227,20 +227,71 @@ static bool file_mode_ok_executable_root(const char *path, bool require_setuid,
     return true;
 }
 
+static bool ensure_owner_auth_if_needed(const tpm_pin_status_t *status, char **opt_owner_auth) {
+    if (!status || !status->owner_auth_set) return true;
+    const char *env_oa = secure_getenv("TPM_PIN_OWNER_AUTH");
+    if ((opt_owner_auth && *opt_owner_auth) || (env_oa && env_oa[0] != '\0')) {
+        return true;
+    }
+    if (isatty(STDIN_FILENO)) {
+        char *secret = read_secret("Enter TPM Owner hierarchy password: ");
+        if (secret && secret[0] != '\0') {
+            if (opt_owner_auth) {
+                *opt_owner_auth = secret;
+            }
+            setenv("TPM_PIN_OWNER_AUTH", secret, 1);
+            if (!opt_owner_auth) {
+                tpm_pin_zero(secret, strlen(secret));
+                free(secret);
+            }
+            return true;
+        }
+        if (secret) {
+            tpm_pin_zero(secret, strlen(secret));
+            free(secret);
+        }
+    }
+    fprintf(stderr, "Error: TPM Owner hierarchy has an authorization password set (ownerAuthSet). Pass --owner-auth or set TPM_PIN_OWNER_AUTH.\n");
+    return false;
+}
+
+static void maybe_prompt_lockout_auth(uid_t uid, const tpm_pin_config_t *cfg, char **opt_lockout_auth) {
+    if ((opt_lockout_auth && *opt_lockout_auth) || secure_getenv("TPM_PIN_LOCKOUT_AUTH") != NULL) {
+        return;
+    }
+    tpm_pin_status_t st;
+    if (tpm_pin_get_user_status(uid, cfg, &st) && st.lockout_auth_set && isatty(STDIN_FILENO)) {
+        char *secret = read_secret("Enter TPM Lockout hierarchy password: ");
+        if (secret && secret[0] != '\0') {
+            if (opt_lockout_auth) {
+                *opt_lockout_auth = secret;
+            }
+            setenv("TPM_PIN_LOCKOUT_AUTH", secret, 1);
+            if (!opt_lockout_auth) {
+                tpm_pin_zero(secret, strlen(secret));
+                free(secret);
+            }
+        } else if (secret) {
+            tpm_pin_zero(secret, strlen(secret));
+            free(secret);
+        }
+    }
+}
+
 static void print_usage(const char *prog) {
     printf("Secure PIN for Linux %s (TPM 2.0 Windows Hello–Style PIN)\n\n", TPM_PIN_APP_VERSION);
     printf("Usage:\n");
     printf("  %s status [--json] [--user <username>]\n", prog);
-    printf("  %s enroll [--user <username>]\n", prog);
-    printf("  %s change-pin [--user <username>]\n", prog);
-    printf("  %s sync-keyring [--user <username>]\n", prog);
+    printf("  %s enroll [--user <username>] [--owner-auth <pass>]\n", prog);
+    printf("  %s change-pin [--user <username>] [--owner-auth <pass>]\n", prog);
+    printf("  %s sync-keyring [--user <username>] [--owner-auth <pass>]\n", prog);
     printf("  %s verify [--user <username>]\n", prog);
     printf("  %s remove [--user <username>]\n", prog);
     printf("  %s list [--json]\n", prog);
     printf("  %s doctor [--json] [--user <username>]\n", prog);
     printf("  %s pam <enable|disable [--uninstall]|status>\n", prog);
-    printf("  %s da-reset\n", prog);
-    printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>]\n", prog);
+    printf("  %s da-reset [--lockout-auth <pass>]\n", prog);
+    printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth <pass>]\n", prog);
     printf("  %s config list [--json]\n", prog);
     printf("  %s config get <key>\n", prog);
     printf("  %s config set <key> <value>\n", prog);
@@ -271,6 +322,8 @@ int main(int argc, char **argv) {
     const char *username = NULL;
     char *opt_pin_buf = NULL;
     char *opt_pwd_buf = NULL;
+    char *opt_owner_auth = NULL;
+    char *opt_lockout_auth = NULL;
     bool json_output = false;
     bool opt_uninstall = false;
     const char *arg_max_tries = NULL;
@@ -316,6 +369,38 @@ int main(int argc, char **argv) {
             }
             opt_pwd_buf = strdup(argv[i]);
             tpm_pin_zero(argv[i], strlen(argv[i]));
+        } else if (strcmp(argv[i], "--owner-auth") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: --owner-auth requires an authorization password argument.\n");
+                goto cleanup;
+            }
+            i++;
+            fprintf(stderr, "Warning: Passing --owner-auth on the command line exposes secrets in process listings; prefer interactive/env input.\n");
+            if (opt_owner_auth) {
+                tpm_pin_zero(opt_owner_auth, strlen(opt_owner_auth));
+                free(opt_owner_auth);
+            }
+            opt_owner_auth = strdup(argv[i]);
+            tpm_pin_zero(argv[i], strlen(argv[i]));
+            if (opt_owner_auth) {
+                setenv("TPM_PIN_OWNER_AUTH", opt_owner_auth, 1);
+            }
+        } else if (strcmp(argv[i], "--lockout-auth") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: --lockout-auth requires an authorization password argument.\n");
+                goto cleanup;
+            }
+            i++;
+            fprintf(stderr, "Warning: Passing --lockout-auth on the command line exposes secrets in process listings; prefer interactive/env input.\n");
+            if (opt_lockout_auth) {
+                tpm_pin_zero(opt_lockout_auth, strlen(opt_lockout_auth));
+                free(opt_lockout_auth);
+            }
+            opt_lockout_auth = strdup(argv[i]);
+            tpm_pin_zero(argv[i], strlen(argv[i]));
+            if (opt_lockout_auth) {
+                setenv("TPM_PIN_LOCKOUT_AUTH", opt_lockout_auth, 1);
+            }
         } else if (strcmp(argv[i], "--max-tries") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Error: --max-tries requires a numeric argument.\n");
@@ -506,9 +591,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Run with sudo/pkexec to access the TPM device.\n");
                 goto cleanup;
             }
-            if (status.owner_auth_set) {
-                fprintf(stderr, "Error: TPM Owner hierarchy has an authorization password set (ownerAuthSet).\n");
-                fprintf(stderr, "Clear TPM ownership or reset ownerAuth to empty before enrolling a PIN.\n");
+            if (!ensure_owner_auth_if_needed(&status, &opt_owner_auth)) {
                 goto cleanup;
             }
         }
@@ -614,6 +697,9 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Error: TPM 2.0 device is present, but permission was denied (/dev/tpmrm0).\n");
                 goto cleanup;
             }
+            if (!ensure_owner_auth_if_needed(&status, &opt_owner_auth)) {
+                goto cleanup;
+            }
         }
         if (!tpm_pin_user_is_enrolled(uid, &cfg)) {
             fprintf(stderr, "Error: No enrolled PIN found for user %s. Run 'enroll' first.\n",
@@ -715,8 +801,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Error: TPM 2.0 device is present, but permission was denied (/dev/tpmrm0).\n");
                 goto cleanup;
             }
-            if (status.owner_auth_set) {
-                fprintf(stderr, "Error: TPM Owner hierarchy has an authorization password set (ownerAuthSet).\n");
+            if (!ensure_owner_auth_if_needed(&status, &opt_owner_auth)) {
                 goto cleanup;
             }
         }
@@ -949,6 +1034,7 @@ int main(int argc, char **argv) {
             "/usr/libexec/tpm-pin-verify",
             "/usr/lib/tpm-pin/tpm-pin-verify",
             "/usr/lib/x86_64-linux-gnu/tpm-pin/tpm-pin-verify",
+            "/usr/lib/aarch64-linux-gnu/tpm-pin/tpm-pin-verify",
             "/usr/lib64/tpm-pin-verify",
             "/usr/local/libexec/tpm-pin-verify",
             "/usr/local/lib/tpm-pin/tpm-pin-verify",
@@ -1176,22 +1262,41 @@ int main(int argc, char **argv) {
                 "/usr/lib/aarch64-linux-gnu/security/pam_kwallet5.so",
                 NULL
             };
-            bool has_gkr = false, has_kw = false;
+            const char *kw6_paths[] = {
+                "/usr/lib64/security/pam_kwallet6.so",
+                "/usr/lib/security/pam_kwallet6.so",
+                "/usr/lib/x86_64-linux-gnu/security/pam_kwallet6.so",
+                "/usr/lib/aarch64-linux-gnu/security/pam_kwallet6.so",
+                NULL
+            };
+            bool has_gkr = false, has_kw = false, has_kw6 = false;
             for (size_t i = 0; gkr_paths[i]; i++) {
                 if (access(gkr_paths[i], F_OK) == 0) { has_gkr = true; break; }
             }
             for (size_t i = 0; kw_paths[i]; i++) {
                 if (access(kw_paths[i], F_OK) == 0) { has_kw = true; break; }
             }
-            if (has_gkr || has_kw) {
+            for (size_t i = 0; kw6_paths[i]; i++) {
+                if (access(kw6_paths[i], F_OK) == 0) { has_kw6 = true; break; }
+            }
+            if (has_gkr || has_kw || has_kw6) {
+                char mods[256] = {0};
+                if (has_gkr) {
+                    snprintf(mods, sizeof(mods), "pam_gnome_keyring.so");
+                }
+                if (has_kw) {
+                    size_t len = strlen(mods);
+                    snprintf(mods + len, sizeof(mods) - len, "%spam_kwallet5.so", len ? ", " : "");
+                }
+                if (has_kw6) {
+                    size_t len = strlen(mods);
+                    snprintf(mods + len, sizeof(mods) - len, "%spam_kwallet6.so", len ? ", " : "");
+                }
                 diag_add(checks, &nchecks, cap, "keyring_pam", "Desktop Keyring PAM Modules", "pass",
-                         "Detected: %s%s%s.",
-                         has_gkr ? "pam_gnome_keyring.so" : "",
-                         (has_gkr && has_kw) ? ", " : "",
-                         has_kw ? "pam_kwallet5.so" : "");
+                         "Detected: %s.", mods);
             } else {
                 diag_add(checks, &nchecks, cap, "keyring_pam", "Desktop Keyring PAM Modules", "info",
-                         "Neither pam_gnome_keyring.so nor pam_kwallet5.so detected (optional).");
+                         "None of pam_gnome_keyring.so, pam_kwallet5.so, or pam_kwallet6.so detected (optional).");
             }
         }
 
@@ -1319,20 +1424,29 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
             goto cleanup;
         }
+        maybe_prompt_lockout_auth(uid, &cfg, &opt_lockout_auth);
+
+        uid_t all_uids[256];
+        size_t n_users = tpm_pin_list_enrolled_users(&cfg, all_uids, sizeof(all_uids) / sizeof(all_uids[0]));
+        for (size_t i = 0; i < n_users; i++) {
+            (void)tpm_pin_reset_user_failed_tries(all_uids[i], &cfg);
+        }
+        (void)tpm_pin_reset_user_failed_tries(uid, &cfg);
+
         ESYS_CONTEXT *ctx = NULL;
         TSS2_RC rc = tpm_engine_init(cfg.tcti_name, &ctx);
         if (rc == TSS2_RC_SUCCESS && ctx) {
             rc = tpm_engine_reset_da_lockout(ctx);
             tpm_engine_destroy(&ctx);
             if (rc == TSS2_RC_SUCCESS) {
-                printf("Success: TPM Dictionary Attack lockout counter reset.\n");
+                printf("Success: TPM Dictionary Attack lockout counter and per-user failure counters reset.\n");
                 exit_code = 0;
                 goto cleanup;
             }
         }
         if (tpm_pin_rc_is_bad_auth((uint32_t)rc) ||
             (((rc & 0x80U) != 0U) && ((rc & 0xBFU) == (TPM2_RC_AUTH_FAIL & 0xBFU)))) {
-            fprintf(stderr, "Failed to reset TPM lockout counter (RC: 0x%x): TPM Lockout hierarchy has a password set (lockoutAuthSet).\n", rc);
+            fprintf(stderr, "Failed to reset TPM lockout counter (RC: 0x%x): TPM Lockout hierarchy has a password set (lockoutAuthSet). Pass --lockout-auth or set TPM_PIN_LOCKOUT_AUTH.\n", rc);
         } else {
             fprintf(stderr, "Failed to reset TPM lockout counter (RC: 0x%x). Requires root / lockout authorization.\n", rc);
         }
@@ -1344,6 +1458,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
             goto cleanup;
         }
+        maybe_prompt_lockout_auth(uid, &cfg, &opt_lockout_auth);
         uint32_t max_tries = cfg.da_max_tries;
         uint32_t recovery_sec = cfg.da_recovery_time;
         uint32_t lockout_recovery = cfg.da_lockout_recovery;
@@ -1388,7 +1503,7 @@ int main(int argc, char **argv) {
         }
         if (tpm_pin_rc_is_bad_auth((uint32_t)rc) ||
             (((rc & 0x80U) != 0U) && ((rc & 0xBFU) == (TPM2_RC_AUTH_FAIL & 0xBFU)))) {
-            fprintf(stderr, "Failed to configure TPM DA protection (RC: 0x%x): TPM Lockout hierarchy has a password set (lockoutAuthSet).\n", rc);
+            fprintf(stderr, "Failed to configure TPM DA protection (RC: 0x%x): TPM Lockout hierarchy has a password set (lockoutAuthSet). Pass --lockout-auth or set TPM_PIN_LOCKOUT_AUTH.\n", rc);
         } else {
             fprintf(stderr, "Failed to configure TPM DA protection (RC: 0x%x). Requires root / lockout authorization.\n", rc);
         }
@@ -1599,6 +1714,8 @@ int main(int argc, char **argv) {
     print_usage(argv[0]);
 
 cleanup:
+    unsetenv("TPM_PIN_OWNER_AUTH");
+    unsetenv("TPM_PIN_LOCKOUT_AUTH");
     if (opt_pin_buf) {
         tpm_pin_zero(opt_pin_buf, strlen(opt_pin_buf));
         free(opt_pin_buf);
@@ -1606,6 +1723,14 @@ cleanup:
     if (opt_pwd_buf) {
         tpm_pin_zero(opt_pwd_buf, strlen(opt_pwd_buf));
         free(opt_pwd_buf);
+    }
+    if (opt_owner_auth) {
+        tpm_pin_zero(opt_owner_auth, strlen(opt_owner_auth));
+        free(opt_owner_auth);
+    }
+    if (opt_lockout_auth) {
+        tpm_pin_zero(opt_lockout_auth, strlen(opt_lockout_auth));
+        free(opt_lockout_auth);
     }
     return exit_code;
 }

@@ -26,7 +26,7 @@ _tpm_pin_ctl_completions() {
             return 0
             ;;
         enroll|change-pin|sync-keyring)
-            COMPREPLY=( $(compgen -W "--user --pin --password" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--user --pin --password --owner-auth" -- "$cur") )
             return 0
             ;;
         verify)
@@ -49,8 +49,12 @@ _tpm_pin_ctl_completions() {
             fi
             return 0
             ;;
+        da-reset)
+            COMPREPLY=( $(compgen -W "--lockout-auth" -- "$cur") )
+            return 0
+            ;;
         da-config)
-            COMPREPLY=( $(compgen -W "--max-tries --recovery-sec --lockout-recovery" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--max-tries --recovery-sec --lockout-recovery --lockout-auth" -- "$cur") )
             return 0
             ;;
         config)

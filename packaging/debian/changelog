@@ -1,3 +1,14 @@
+tpm-pin (1.0.11-1) unstable; urgency=medium
+
+  * Cache persistent TPM 2.0 primary storage key (0x81005450) with transient fallback.
+  * Support non-empty TPM ownerAuth/lockoutAuth hierarchy passwords in TPM engine, CLI, and GUI.
+  * Add per-user software failed-attempt guard before global TPM DA lockout and reset in da-reset.
+  * Support in-place keyring password re-sealing during pam_sm_chauthtok and add direct GUI Sync Keyring action.
+  * Add systemd run0 allowlist rule, KDE Plasma 6 (pam_kwallet6.so) support, aligned verify-helper search paths, and gettext i18n.
+  * Add multi-user Enrolled Users management view to GTK4 Settings and remove the GNOME Shell extension.
+
+ -- Secure PIN Maintainers <steace@coderage.pro>  Thu, 26 Nov 2026 13:23:00 -0500
+
 tpm-pin (1.0.10-1) unstable; urgency=medium
 
   * Hook pam_sm_chauthtok to flag stale sealed keyring passwords on login password change and add sync-keyring CLI/GUI workflow.

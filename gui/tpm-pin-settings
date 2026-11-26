@@ -7,6 +7,8 @@ Matches GNOME Control Center design patterns.
 import sys
 import os
 import json
+import locale
+import gettext
 import subprocess
 import threading
 import warnings
@@ -19,7 +21,19 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib, GObject
 
 APP_ID = "io.github.securepin.Settings"
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
+
+try:
+    locale.setlocale(locale.LC_ALL, "")
+except locale.Error:
+    pass
+
+_LOCALE_DIR = "/usr/share/locale"
+if (os.path.exists("/.flatpak-info") or os.environ.get("FLATPAK_ID")) and os.path.isdir("/app/share/locale"):
+    _LOCALE_DIR = "/app/share/locale"
+gettext.bindtextdomain("tpm-pin", _LOCALE_DIR)
+gettext.textdomain("tpm-pin")
+_ = gettext.gettext
 
 
 def _has_control_chars(value):
@@ -49,9 +63,9 @@ def _is_repeating_pin(pin):
 
 def _validate_pin_client(pin, state):
     if not pin:
-        return "PIN cannot be empty."
+        return _("PIN cannot be empty.")
     if _has_control_chars(pin):
-        return "PIN cannot contain newline or control characters."
+        return _("PIN cannot contain newline or control characters.")
 
     min_len = int(state.get("min_length", 4))
     max_len = int(state.get("max_length", 32))
@@ -61,18 +75,18 @@ def _validate_pin_client(pin, state):
     pin_byte_len = len(raw_bytes)
 
     if pin_byte_len < min_len:
-        return f"PIN is too short (minimum {min_len} bytes required)."
+        return _("PIN is too short (minimum %d bytes required).") % min_len
     if pin_byte_len > max_len:
-        return f"PIN is too long (maximum {max_len} bytes allowed)."
+        return _("PIN is too long (maximum %d bytes allowed).") % max_len
     if digits_only and not (pin.isascii() and pin.isdigit()):
-        return "PIN must contain ASCII numbers only (0-9)."
+        return _("PIN must contain ASCII numbers only (0-9).")
     if pin_byte_len >= 4 and len(set(raw_bytes)) == 1:
-        return "PIN cannot consist of all identical characters."
+        return _("PIN cannot consist of all identical characters.")
     if disallow_simple:
         if _is_sequential_pin(raw_bytes):
-            return "PIN cannot be a simple sequential pattern (e.g. 1234 or 4321)."
+            return _("PIN cannot be a simple sequential pattern (e.g. 1234 or 4321).")
         if _is_repeating_pin(raw_bytes):
-            return "PIN cannot be a simple repeating pattern (e.g. 1212 or 123123)."
+            return _("PIN cannot be a simple repeating pattern (e.g. 1212 or 123123).")
     return None
 
 
@@ -80,14 +94,14 @@ def _format_duration(seconds):
     secs = int(seconds)
     if secs >= 86400 and secs % 86400 == 0:
         days = secs // 86400
-        return f"{days} {'day' if days == 1 else 'days'} ({secs} s)"
+        return _("%d day (%d s)") % (days, secs) if days == 1 else _("%d days (%d s)") % (days, secs)
     if secs >= 3600 and secs % 3600 == 0:
         hrs = secs // 3600
-        return f"{hrs} {'hour' if hrs == 1 else 'hours'} ({secs} s)"
+        return _("%d hour (%d s)") % (hrs, secs) if hrs == 1 else _("%d hours (%d s)") % (hrs, secs)
     if secs >= 60 and secs % 60 == 0:
         mins = secs // 60
-        return f"{mins} {'min' if mins == 1 else 'mins'} ({secs} s)"
-    return f"{secs} s"
+        return _("%d min (%d s)") % (mins, secs) if mins == 1 else _("%d mins (%d s)") % (mins, secs)
+    return _("%d s") % secs
 
 
 class TpmPinSettingsApp(Adw.Application):
@@ -110,7 +124,7 @@ class TpmPinSettingsApp(Adw.Application):
 class TpmPinMainWindow(Adw.ApplicationWindow):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.set_title("Secure PIN Settings")
+        self.set_title(_("Secure PIN Settings"))
         self.set_icon_name(APP_ID)
         self.set_default_size(740, 720)
 
@@ -119,6 +133,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self._diag_rows = []
         self._diag_loaded_once = False
         self._last_diag_report = ""
+        self._user_rows = []
+        self._users_loaded_as_root = False
 
         self.ctl_path = self._find_ctl()
         self.state = self.load_status()
@@ -126,6 +142,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self._setup_actions()
         self._build_ui()
         self._apply_state(self.state)
+        self.load_enrolled_users(as_root=False)
 
     def _setup_actions(self):
         act_refresh = Gio.SimpleAction.new("refresh", None)
@@ -168,7 +185,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
     def run_ctl_raw(self, args, need_root=False, input_text=None):
         ctl = self.ctl_path
         if need_root and not self._is_flatpak() and not os.path.isfile(ctl):
-            return -1, "", f"System binary not found: {ctl}"
+            return -1, "", _("System binary not found: %s") % ctl
         if self._is_flatpak():
             cmd = ["flatpak-spawn", "--host"]
             if need_root:
@@ -183,7 +200,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             res = subprocess.run(cmd, input=input_text, capture_output=True, text=True, timeout=120)
             return res.returncode, res.stdout.strip(), res.stderr.strip()
         except subprocess.TimeoutExpired:
-            return -1, "", "Command timed out."
+            return -1, "", _("Command timed out.")
         except Exception as e:
             return -1, "", str(e)
 
@@ -275,22 +292,22 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         # Header Bar
         header = Adw.HeaderBar()
         self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        self.btn_refresh.set_tooltip_text("Refresh Status (Ctrl+R)")
+        self.btn_refresh.set_tooltip_text(_("Refresh Status (Ctrl+R)"))
         self.btn_refresh.connect("clicked", lambda *_: self.on_refresh_clicked())
         header.pack_start(self.btn_refresh)
 
         switcher_title = Adw.ViewSwitcherTitle()
         switcher_title.set_stack(self.view_stack)
-        switcher_title.set_title("Secure PIN Settings")
+        switcher_title.set_title(_("Secure PIN Settings"))
         header.set_title_widget(switcher_title)
 
         menu = Gio.Menu()
-        menu.append("Run Diagnostics", "win.diagnostics")
-        menu.append("About Secure PIN Settings", "win.about")
+        menu.append(_("Run Diagnostics"), "win.diagnostics")
+        menu.append(_("About Secure PIN Settings"), "win.about")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
         menu_btn.set_menu_model(menu)
-        menu_btn.set_tooltip_text("Main Menu")
+        menu_btn.set_tooltip_text(_("Main Menu"))
         header.pack_end(menu_btn)
 
         toolbar_view.add_top_bar(header)
@@ -317,51 +334,56 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
         # Page 1: PIN & Sign-in
         page1 = Adw.PreferencesPage()
-        page1.set_title("PIN & Sign-in")
+        page1.set_title(_("PIN & Sign-in"))
         page1.set_icon_name("dialog-password-symbolic")
 
         grp_status = Adw.PreferencesGroup()
-        grp_status.set_title("Authentication Status")
+        grp_status.set_title(_("Authentication Status"))
 
         self.row_tpm = Adw.ActionRow()
         self.row_tpm.set_use_markup(False)
-        self.row_tpm.set_title("TPM 2.0 Security Processor")
-        self.row_tpm.set_subtitle("Checking hardware...")
+        self.row_tpm.set_title(_("TPM 2.0 Security Processor"))
+        self.row_tpm.set_subtitle(_("Checking hardware..."))
         self.row_tpm.add_prefix(Gtk.Image.new_from_icon_name("security-high-symbolic"))
         grp_status.add(self.row_tpm)
 
         self.row_hw = Adw.ActionRow()
         self.row_hw.set_use_markup(False)
-        self.row_hw.set_title("Hardware Architecture")
-        self.row_hw.set_subtitle("Detecting...")
+        self.row_hw.set_title(_("Hardware Architecture"))
+        self.row_hw.set_subtitle(_("Detecting..."))
         self.row_hw.add_prefix(Gtk.Image.new_from_icon_name("computer-symbolic"))
         grp_status.add(self.row_hw)
 
         self.row_bus = Adw.ActionRow()
         self.row_bus.set_use_markup(False)
-        self.row_bus.set_title("Bus Sniffing Protection")
-        self.row_bus.set_subtitle("Active (AES-128-CFB encrypted transit sessions)")
+        self.row_bus.set_title(_("Bus Sniffing Protection"))
+        self.row_bus.set_subtitle(_("Active (AES-128-CFB encrypted transit sessions)"))
         self.row_bus.add_prefix(Gtk.Image.new_from_icon_name("channel-secure-symbolic"))
         grp_status.add(self.row_bus)
 
         self.row_enroll = Adw.ActionRow()
         self.row_enroll.set_use_markup(False)
-        self.row_enroll.set_title("PIN Status")
-        self.row_enroll.set_subtitle("Not enrolled")
+        self.row_enroll.set_title(_("PIN Status"))
+        self.row_enroll.set_subtitle(_("Not enrolled"))
         self.row_enroll.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
 
-        self.btn_test = Gtk.Button(label="Test PIN")
+        self.btn_test = Gtk.Button(label=_("Test PIN"))
         self.btn_test.set_valign(Gtk.Align.CENTER)
         self.btn_test.connect("clicked", self.on_test_pin_clicked)
         self.row_enroll.add_suffix(self.btn_test)
 
-        self.btn_enroll = Gtk.Button(label="Set Up PIN")
+        self.btn_sync_keyring = Gtk.Button(label=_("Sync Keyring"))
+        self.btn_sync_keyring.set_valign(Gtk.Align.CENTER)
+        self.btn_sync_keyring.connect("clicked", self.on_sync_keyring_clicked)
+        self.row_enroll.add_suffix(self.btn_sync_keyring)
+
+        self.btn_enroll = Gtk.Button(label=_("Set Up PIN"))
         self.btn_enroll.add_css_class("suggested-action")
         self.btn_enroll.set_valign(Gtk.Align.CENTER)
         self.btn_enroll.connect("clicked", self.on_setup_pin_clicked)
         self.row_enroll.add_suffix(self.btn_enroll)
 
-        self.btn_remove = Gtk.Button(label="Remove PIN")
+        self.btn_remove = Gtk.Button(label=_("Remove PIN"))
         self.btn_remove.add_css_class("destructive-action")
         self.btn_remove.set_valign(Gtk.Align.CENTER)
         self.btn_remove.connect("clicked", self.on_remove_pin_clicked)
@@ -371,109 +393,125 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         page1.add(grp_status)
 
         grp_scopes = Adw.PreferencesGroup()
-        grp_scopes.set_title("Authentication Scope")
-        grp_scopes.set_description("Select where the TPM PIN can be used to authenticate.")
+        grp_scopes.set_title(_("Authentication Scope"))
+        grp_scopes.set_description(_("Select where the TPM PIN can be used to authenticate."))
 
         self.sw_login = Adw.SwitchRow()
         self.sw_login.set_use_markup(False)
-        self.sw_login.set_title("Login Screen")
-        self.sw_login.set_subtitle("Unlock user session at boot (GDM / SDDM / greetd / LightDM)")
+        self.sw_login.set_title(_("Login Screen"))
+        self.sw_login.set_subtitle(_("Unlock user session at boot (GDM / SDDM / greetd / LightDM)"))
         self.sw_login.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_login"))
         grp_scopes.add(self.sw_login)
 
         self.sw_lock = Adw.SwitchRow()
         self.sw_lock.set_use_markup(False)
-        self.sw_lock.set_title("Lock Screen")
-        self.sw_lock.set_subtitle("Unlock locked desktop session")
+        self.sw_lock.set_title(_("Lock Screen"))
+        self.sw_lock.set_subtitle(_("Unlock locked desktop session"))
         self.sw_lock.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_lockscreen"))
         grp_scopes.add(self.sw_lock)
 
         self.sw_sudo = Adw.SwitchRow()
         self.sw_sudo.set_use_markup(False)
-        self.sw_sudo.set_title("Sudo & Terminal Elevation")
-        self.sw_sudo.set_subtitle("Authorize sudo, doas, and su commands in terminals")
+        self.sw_sudo.set_title(_("Sudo & Terminal Elevation"))
+        self.sw_sudo.set_subtitle(_("Authorize sudo, doas, and su commands in terminals"))
         self.sw_sudo.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_sudo"))
         grp_scopes.add(self.sw_sudo)
 
         self.sw_polkit = Adw.SwitchRow()
         self.sw_polkit.set_use_markup(False)
-        self.sw_polkit.set_title("Polkit Graphical Prompts")
-        self.sw_polkit.set_subtitle("Authorize pkexec and graphical desktop administrator prompts")
+        self.sw_polkit.set_title(_("Polkit Graphical Prompts"))
+        self.sw_polkit.set_subtitle(_("Authorize pkexec and graphical desktop administrator prompts"))
         self.sw_polkit.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_polkit"))
         grp_scopes.add(self.sw_polkit)
 
         self.sw_keyring = Adw.SwitchRow()
         self.sw_keyring.set_use_markup(False)
-        self.sw_keyring.set_title("Auto-Unlock Desktop Keyring")
-        self.sw_keyring.set_subtitle("Automatically unlock GNOME Keyring / COSMIC / KWallet on login")
+        self.sw_keyring.set_title(_("Auto-Unlock Desktop Keyring"))
+        self.sw_keyring.set_subtitle(_("Automatically unlock GNOME Keyring / COSMIC / KWallet on login"))
         self.sw_keyring.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_keyring_unlock"))
         grp_scopes.add(self.sw_keyring)
 
         page1.add(grp_scopes)
 
         grp_pam = Adw.PreferencesGroup()
-        grp_pam.set_title("System PAM Integration")
-        grp_pam.set_description("Enable or disable the PAM module in system authentication files.")
+        grp_pam.set_title(_("System PAM Integration"))
+        grp_pam.set_description(_("Enable or disable the PAM module in system authentication files."))
 
         self.sw_pam = Adw.SwitchRow()
         self.sw_pam.set_use_markup(False)
-        self.sw_pam.set_title("Enable TPM PIN in PAM")
-        self.sw_pam.set_subtitle("Requires administrative authorization (pkexec)")
+        self.sw_pam.set_title(_("Enable TPM PIN in PAM"))
+        self.sw_pam.set_subtitle(_("Requires administrative authorization (pkexec)"))
         self.sw_pam.connect("notify::active", self.on_pam_toggle)
         grp_pam.add(self.sw_pam)
 
         page1.add(grp_pam)
-        self.view_stack.add_titled_with_icon(page1, "pin", "PIN & Sign-in", "dialog-password-symbolic")
+
+        self.grp_users = Adw.PreferencesGroup()
+        self.grp_users.set_title(_("Enrolled Users"))
+        self.grp_users.set_description(_("View and manage accounts with a TPM-sealed PIN on this machine."))
+
+        self.row_users_ctrl = Adw.ActionRow()
+        self.row_users_ctrl.set_use_markup(False)
+        self.row_users_ctrl.set_title(_("System Enrolled Accounts"))
+        self.row_users_ctrl.set_subtitle(_("Showing current user (load all users as administrator)"))
+        self.btn_load_users = Gtk.Button(label=_("Load All Users"))
+        self.btn_load_users.set_valign(Gtk.Align.CENTER)
+        self.btn_load_users.connect("clicked", lambda *_: self.load_enrolled_users(as_root=True))
+        self.row_users_ctrl.add_suffix(self.btn_load_users)
+        self.grp_users.add(self.row_users_ctrl)
+
+        page1.add(self.grp_users)
+        self.view_stack.add_titled_with_icon(page1, "pin", _("PIN & Sign-in"), "dialog-password-symbolic")
 
         # Page 2: Security & TPM
         page2 = Adw.PreferencesPage()
-        page2.set_title("Security & TPM")
+        page2.set_title(_("Security & TPM"))
         page2.set_icon_name("system-lock-screen-symbolic")
 
         grp_policy = Adw.PreferencesGroup()
-        grp_policy.set_title("PIN Complexity Policy")
+        grp_policy.set_title(_("PIN Complexity Policy"))
 
         self.sw_digits = Adw.SwitchRow()
         self.sw_digits.set_use_markup(False)
-        self.sw_digits.set_title("Digits-Only PIN")
-        self.sw_digits.set_subtitle("Restrict PIN to numeric characters (0-9)")
+        self.sw_digits.set_title(_("Digits-Only PIN"))
+        self.sw_digits.set_subtitle(_("Restrict PIN to numeric characters (0-9)"))
         self.sw_digits.connect("notify::active", lambda s, p: self.on_config_toggle(s, "digits_only"))
         grp_policy.add(self.sw_digits)
 
         self.sw_simple = Adw.SwitchRow()
         self.sw_simple.set_use_markup(False)
-        self.sw_simple.set_title("Block Simple PINs")
-        self.sw_simple.set_subtitle("Reject sequential (1234, 4321) and repeating (1212, 123123) patterns")
+        self.sw_simple.set_title(_("Block Simple PINs"))
+        self.sw_simple.set_subtitle(_("Reject sequential (1234, 4321) and repeating (1212, 123123) patterns"))
         self.sw_simple.connect("notify::active", lambda s, p: self.on_config_toggle(s, "disallow_simple_pins"))
         grp_policy.add(self.sw_simple)
 
         self.spin_min = Adw.SpinRow.new_with_range(4, 64, 1)
-        self.spin_min.set_title("Minimum PIN Length")
+        self.spin_min.set_title(_("Minimum PIN Length"))
         self.spin_min.connect("notify::value", lambda s, p: self.on_config_set(s, "min_length"))
         grp_policy.add(self.spin_min)
 
         self.spin_max = Adw.SpinRow.new_with_range(4, 64, 1)
-        self.spin_max.set_title("Maximum PIN Length")
+        self.spin_max.set_title(_("Maximum PIN Length"))
         self.spin_max.connect("notify::value", lambda s, p: self.on_config_set(s, "max_length"))
         grp_policy.add(self.spin_max)
 
         page2.add(grp_policy)
 
         grp_tpm = Adw.PreferencesGroup()
-        grp_tpm.set_title("Hardware Anti-Hammering & Boot Protection")
+        grp_tpm.set_title(_("Hardware Anti-Hammering & Boot Protection"))
 
         self.sw_pcr = Adw.SwitchRow()
         self.sw_pcr.set_use_markup(False)
-        self.sw_pcr.set_title("Bind to Secure Boot (PCR 7)")
-        self.sw_pcr.set_subtitle("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with")
+        self.sw_pcr.set_title(_("Bind to Secure Boot (PCR 7)"))
+        self.sw_pcr.set_subtitle(_("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with"))
         self.sw_pcr.connect("notify::active", lambda s, p: self.on_config_toggle(s, "bind_pcr7"))
         grp_tpm.add(self.sw_pcr)
 
         self.row_da = Adw.ActionRow()
         self.row_da.set_use_markup(False)
-        self.row_da.set_title("Dictionary Attack Lockout")
-        self.row_da.set_subtitle("Checking hardware lockout status...")
-        self.btn_reset_da = Gtk.Button(label="Reset Lockout")
+        self.row_da.set_title(_("Dictionary Attack Lockout"))
+        self.row_da.set_subtitle(_("Checking hardware lockout status..."))
+        self.btn_reset_da = Gtk.Button(label=_("Reset Lockout"))
         self.btn_reset_da.set_valign(Gtk.Align.CENTER)
         self.btn_reset_da.connect("clicked", self.on_reset_da_clicked)
         self.row_da.add_suffix(self.btn_reset_da)
@@ -481,30 +519,30 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
         self.spin_da_tries = Adw.SpinRow.new_with_range(1, 1000, 1)
         self.spin_da_tries.set_use_markup(False)
-        self.spin_da_tries.set_title("Max Failed Attempts")
-        self.spin_da_tries.set_subtitle("Hardware TPM failures allowed before lockout")
+        self.spin_da_tries.set_title(_("Max Failed Attempts"))
+        self.spin_da_tries.set_subtitle(_("Hardware TPM failures allowed before lockout"))
         self.spin_da_tries.connect("notify::value", self._on_da_spin_changed)
         grp_tpm.add(self.spin_da_tries)
 
         self.spin_da_recovery = Adw.SpinRow.new_with_range(1, 2592000, 60)
         self.spin_da_recovery.set_use_markup(False)
-        self.spin_da_recovery.set_title("Attempt Cooldown (seconds)")
+        self.spin_da_recovery.set_title(_("Attempt Cooldown (seconds)"))
         self.spin_da_recovery.set_subtitle(_format_duration(600))
         self.spin_da_recovery.connect("notify::value", self._on_da_spin_changed)
         grp_tpm.add(self.spin_da_recovery)
 
         self.spin_da_lockout = Adw.SpinRow.new_with_range(1, 2592000, 3600)
         self.spin_da_lockout.set_use_markup(False)
-        self.spin_da_lockout.set_title("Lockout Recovery (seconds)")
+        self.spin_da_lockout.set_title(_("Lockout Recovery (seconds)"))
         self.spin_da_lockout.set_subtitle(_format_duration(86400))
         self.spin_da_lockout.connect("notify::value", self._on_da_spin_changed)
         grp_tpm.add(self.spin_da_lockout)
 
         self.row_da_apply = Adw.ActionRow()
         self.row_da_apply.set_use_markup(False)
-        self.row_da_apply.set_title("Apply Hardware DA Policy")
-        self.row_da_apply.set_subtitle("Saves policy and programs TPM Dictionary Attack parameters (requires pkexec)")
-        self.btn_apply_da = Gtk.Button(label="Apply DA Policy")
+        self.row_da_apply.set_title(_("Apply Hardware DA Policy"))
+        self.row_da_apply.set_subtitle(_("Saves policy and programs TPM Dictionary Attack parameters (requires pkexec)"))
+        self.btn_apply_da = Gtk.Button(label=_("Apply DA Policy"))
         self.btn_apply_da.add_css_class("suggested-action")
         self.btn_apply_da.set_valign(Gtk.Align.CENTER)
         self.btn_apply_da.set_sensitive(False)
@@ -513,36 +551,36 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         grp_tpm.add(self.row_da_apply)
 
         page2.add(grp_tpm)
-        self.view_stack.add_titled_with_icon(page2, "security", "Security & TPM", "system-lock-screen-symbolic")
+        self.view_stack.add_titled_with_icon(page2, "security", _("Security & TPM"), "system-lock-screen-symbolic")
 
         # Page 3: Diagnostics
         page3 = Adw.PreferencesPage()
-        page3.set_title("Diagnostics")
+        page3.set_title(_("Diagnostics"))
         page3.set_icon_name("utilities-system-monitor-symbolic")
 
         grp_diag_ctrl = Adw.PreferencesGroup()
-        grp_diag_ctrl.set_title("System Health Check")
-        grp_diag_ctrl.set_description("Inspect TPM hardware, setuid helper, PAM stack, Polkit drop-ins, and enrollment sync.")
+        grp_diag_ctrl.set_title(_("System Health Check"))
+        grp_diag_ctrl.set_description(_("Inspect TPM hardware, setuid helper, PAM stack, Polkit drop-ins, and enrollment sync."))
 
         self.row_diag_summary = Adw.ActionRow()
         self.row_diag_summary.set_use_markup(False)
-        self.row_diag_summary.set_title("Diagnostics Ready")
-        self.row_diag_summary.set_subtitle("Click Run Diagnostics to inspect your configuration.")
+        self.row_diag_summary.set_title(_("Diagnostics Ready"))
+        self.row_diag_summary.set_subtitle(_("Click Run Diagnostics to inspect your configuration."))
         self.row_diag_summary.add_prefix(Gtk.Image.new_from_icon_name("utilities-system-monitor-symbolic"))
 
-        self.btn_diag_run = Gtk.Button(label="Run Diagnostics")
+        self.btn_diag_run = Gtk.Button(label=_("Run Diagnostics"))
         self.btn_diag_run.add_css_class("suggested-action")
         self.btn_diag_run.set_valign(Gtk.Align.CENTER)
         self.btn_diag_run.connect("clicked", lambda *_: self.run_diagnostics(as_root=False))
         self.row_diag_summary.add_suffix(self.btn_diag_run)
 
-        self.btn_diag_root = Gtk.Button(label="Run as Admin")
+        self.btn_diag_root = Gtk.Button(label=_("Run as Admin"))
         self.btn_diag_root.set_valign(Gtk.Align.CENTER)
         self.btn_diag_root.connect("clicked", lambda *_: self.run_diagnostics(as_root=True))
         self.row_diag_summary.add_suffix(self.btn_diag_root)
 
         self.btn_diag_copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        self.btn_diag_copy.set_tooltip_text("Copy Diagnostic Report")
+        self.btn_diag_copy.set_tooltip_text(_("Copy Diagnostic Report"))
         self.btn_diag_copy.set_valign(Gtk.Align.CENTER)
         self.btn_diag_copy.set_sensitive(False)
         self.btn_diag_copy.connect("clicked", self.on_copy_diag_clicked)
@@ -552,10 +590,10 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         page3.add(grp_diag_ctrl)
 
         self.grp_diag_results = Adw.PreferencesGroup()
-        self.grp_diag_results.set_title("Check Results")
+        self.grp_diag_results.set_title(_("Check Results"))
         page3.add(self.grp_diag_results)
 
-        self.view_stack.add_titled_with_icon(page3, "diagnostics", "Diagnostics", "utilities-system-monitor-symbolic")
+        self.view_stack.add_titled_with_icon(page3, "diagnostics", _("Diagnostics"), "utilities-system-monitor-symbolic")
 
     def _on_tab_changed(self, stack, pspec):
         if stack.get_visible_child_name() == "diagnostics" and not self._diag_loaded_once:
@@ -582,36 +620,36 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
         self._banner_action = None
         if not host_ok:
-            self.banner.set_title("Host service (tpm-pin-ctl) is not installed on the host system.")
+            self.banner.set_title(_("Host service (tpm-pin-ctl) is not installed on the host system."))
             self.banner.set_button_label("")
             self.banner.set_revealed(True)
         elif locked_out:
-            self.banner.set_title("TPM Dictionary Attack lockout is active. Reset the lockout counter to re-enable PIN sign-in.")
-            self.banner.set_button_label("Reset Lockout")
+            self.banner.set_title(_("TPM Dictionary Attack lockout is active. Reset the lockout counter to re-enable PIN sign-in."))
+            self.banner.set_button_label(_("Reset Lockout"))
             self._banner_action = "reset_da"
             self.banner.set_revealed(True)
         elif enrolled and keyring_stale:
-            self.banner.set_title("Your login password changed since enrollment. Sync your keyring password to restore auto-unlock.")
-            self.banner.set_button_label("Sync Keyring")
+            self.banner.set_title(_("Your login password changed since enrollment. Sync your keyring password to restore auto-unlock."))
+            self.banner.set_button_label(_("Sync Keyring"))
             self._banner_action = "sync_keyring"
             self.banner.set_revealed(True)
         elif enrolled and not pam_enabled:
-            self.banner.set_title("Your PIN is enrolled, but PAM integration is currently disabled.")
-            self.banner.set_button_label("Enable PAM")
+            self.banner.set_title(_("Your PIN is enrolled, but PAM integration is currently disabled."))
+            self.banner.set_button_label(_("Enable PAM"))
             self._banner_action = "enable_pam"
             self.banner.set_revealed(True)
         elif enrolled and (bind_pcr7 != pcr7_bound):
-            self.banner.set_title("PCR 7 policy changed since enrollment. Re-seal your PIN to apply the updated Secure Boot binding.")
-            self.banner.set_button_label("Change PIN")
+            self.banner.set_title(_("PCR 7 policy changed since enrollment. Re-seal your PIN to apply the updated Secure Boot binding."))
+            self.banner.set_button_label(_("Change PIN"))
             self._banner_action = "change_pin"
             self.banner.set_revealed(True)
         elif enrolled and enable_keyring and not keyring_saved:
-            self.banner.set_title("Keyring auto-unlock is enabled, but no login password is sealed yet.")
-            self.banner.set_button_label("Re-enroll PIN")
+            self.banner.set_title(_("Keyring auto-unlock is enabled, but no login password is sealed yet."))
+            self.banner.set_button_label(_("Re-enroll PIN"))
             self._banner_action = "reenroll"
             self.banner.set_revealed(True)
         elif not tpm_ok:
-            self.banner.set_title("No TPM 2.0 device detected. Hardware-backed PIN enrollment is unavailable.")
+            self.banner.set_title(_("No TPM 2.0 device detected. Hardware-backed PIN enrollment is unavailable."))
             self.banner.set_button_label("")
             self.banner.set_revealed(True)
         else:
@@ -664,72 +702,76 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             bus_enc = self.state.get("bus_encryption", "Active (AES-128-CFB)")
             host_ok = self.state.get("host_installed", True)
 
-            owner_auth_note = " (ownerAuthSet — clear ownerAuth to enroll)" if self.state.get("owner_auth_set", False) else ""
+            owner_auth_note = _(" (ownerAuthSet — owner password required)") if self.state.get("owner_auth_set", False) else ""
             if not host_ok:
-                self.row_tpm.set_subtitle("Host service not installed (install tpm-pin on host system)")
-                self.row_hw.set_subtitle("Flatpak Sandbox (Host Integration)")
-                self.row_bus.set_subtitle("Host daemon missing")
+                self.row_tpm.set_subtitle(_("Host service not installed (install tpm-pin on host system)"))
+                self.row_hw.set_subtitle(_("Flatpak Sandbox (Host Integration)"))
+                self.row_bus.set_subtitle(_("Host daemon missing"))
                 self.btn_enroll.set_sensitive(False)
             elif not tpm_ok:
                 self.btn_enroll.set_sensitive(False)
-                self.row_tpm.set_subtitle("TPM 2.0 not detected — PIN enrollment disabled")
+                self.row_tpm.set_subtitle(_("TPM 2.0 not detected — PIN enrollment disabled"))
                 self.row_hw.set_subtitle(hw_type)
-                self.row_bus.set_subtitle("Inactive (No TPM device)")
+                self.row_bus.set_subtitle(_("Inactive (No TPM device)"))
             elif not tpm_accessible:
                 self.btn_enroll.set_sensitive(True)
-                self.row_tpm.set_subtitle(f"{mfg} — TPM detected (hardware protected — root/helper access)")
+                self.row_tpm.set_subtitle(_("%s — TPM detected (hardware protected — root/helper access)") % mfg)
                 self.row_hw.set_subtitle(hw_type)
                 self.row_bus.set_subtitle(bus_enc)
             else:
                 self.btn_enroll.set_sensitive(True)
-                self.row_tpm.set_subtitle(f"{mfg} — Hardware security active{owner_auth_note}")
+                self.row_tpm.set_subtitle(_("%s — Hardware security active%s") % (mfg, owner_auth_note))
                 self.row_hw.set_subtitle(hw_type)
                 self.row_bus.set_subtitle(bus_enc)
 
             distro = self.state.get("distro", "Linux")
-            self.sw_pam.set_subtitle(f"Detected system: {distro} — Requires administrative authorization (pkexec)")
+            self.sw_pam.set_subtitle(_("Detected system: %s — Requires administrative authorization (pkexec)") % distro)
 
             user_name = self.state.get("user", "unknown")
             if user_name and user_name != "unknown":
-                self.row_enroll.set_title(f"PIN Status ({user_name})")
+                self.row_enroll.set_title(_("PIN Status (%s)") % user_name)
             else:
-                self.row_enroll.set_title("PIN Status")
+                self.row_enroll.set_title(_("PIN Status"))
 
             enrolled = self.state.get("is_enrolled", False)
             if enrolled:
-                details = ["PIN configured and hardware-bound"]
+                details = [_("PIN configured and hardware-bound")]
                 if self.state.get("pcr7_bound", False):
-                    details.append("PCR 7 Bound")
+                    details.append(_("PCR 7 Bound"))
                 if self.state.get("keyring_pwd_saved", False):
                     if self.state.get("keyring_pwd_stale", False):
-                        details.append("Keyring Out of Sync")
+                        details.append(_("Keyring Out of Sync"))
                     else:
-                        details.append("Keyring Auto-Unlock")
+                        details.append(_("Keyring Auto-Unlock"))
                 self.row_enroll.set_subtitle(" • ".join(details))
-                self.btn_enroll.set_label("Change PIN")
+                self.btn_enroll.set_label(_("Change PIN"))
                 self.btn_test.set_visible(True)
                 self.btn_test.set_sensitive(host_ok and tpm_ok)
+                self.btn_sync_keyring.set_visible(bool(self.state.get("enable_keyring_unlock", True)))
+                self.btn_sync_keyring.set_sensitive(host_ok and tpm_ok)
                 self.btn_remove.set_visible(True)
                 self.btn_remove.set_sensitive(host_ok)
             else:
-                self.row_enroll.set_subtitle("No PIN configured for this account")
-                self.btn_enroll.set_label("Set Up PIN")
+                self.row_enroll.set_subtitle(_("No PIN configured for this account"))
+                self.btn_enroll.set_label(_("Set Up PIN"))
                 self.btn_test.set_visible(False)
+                self.btn_sync_keyring.set_visible(False)
                 self.btn_remove.set_visible(False)
 
             locked_out = self.state.get("is_locked_out", False)
             failed_tries = self.state.get("failed_tries", 0)
             max_tries = self.state.get("max_tries", 0)
             da_cfg_tries = self.state.get("da_max_tries", 5)
-            lockout_auth_note = " • lockoutAuthSet" if self.state.get("lockout_auth_set", False) else ""
+            lockout_auth_note = _(" • lockoutAuthSet") if self.state.get("lockout_auth_set", False) else ""
             if locked_out:
-                self.row_da.set_subtitle(f"LOCKED OUT ({failed_tries}/{max_tries} failed attempts) — Click Reset Lockout{lockout_auth_note}")
+                self.row_da.set_subtitle(_("LOCKED OUT (%d/%d failed attempts) — Click Reset Lockout%s") % (failed_tries, max_tries, lockout_auth_note))
             elif max_tries > 0:
-                self.row_da.set_subtitle(f"Ready ({failed_tries}/{max_tries} hardware attempts used, policy max: {da_cfg_tries}){lockout_auth_note}")
+                self.row_da.set_subtitle(_("Ready (%d/%d hardware attempts used, policy max: %d)%s") % (failed_tries, max_tries, da_cfg_tries, lockout_auth_note))
             else:
-                self.row_da.set_subtitle(f"{da_cfg_tries} max failed attempts before hardware rate-limit{lockout_auth_note}")
+                self.row_da.set_subtitle(_("%d max failed attempts before hardware rate-limit%s") % (da_cfg_tries, lockout_auth_note))
 
             self.btn_reset_da.set_sensitive(host_ok and tpm_ok)
+            self.btn_load_users.set_sensitive(host_ok)
 
             self.sw_login.set_active(bool(self.state.get("enable_login", True)))
             self.sw_lock.set_active(bool(self.state.get("enable_lockscreen", True)))
@@ -745,11 +787,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self.sw_pcr.set_active(bool(self.state.get("bind_pcr7", False)))
             sb_state = int(self.state.get("secure_boot_state", -1))
             if sb_state == 0:
-                self.sw_pcr.set_subtitle("UEFI Secure Boot is currently disabled — PCR 7 binding may not protect boot integrity")
+                self.sw_pcr.set_subtitle(_("UEFI Secure Boot is currently disabled — PCR 7 binding may not protect boot integrity"))
             elif sb_state == 1 and self.state.get("pcr7_checked", False) and not self.state.get("pcr7_populated", True):
-                self.sw_pcr.set_subtitle("UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes")
+                self.sw_pcr.set_subtitle(_("UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes"))
             else:
-                self.sw_pcr.set_subtitle("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with")
+                self.sw_pcr.set_subtitle(_("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with"))
 
             da_rec = int(self.state.get("da_recovery_time", 600))
             da_lock = int(self.state.get("da_lockout_recovery", 86400))
@@ -778,11 +820,14 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
     def _on_status_loaded(self, state, show_toast=False):
         self.btn_refresh.set_sensitive(True)
         self._apply_state(state)
+        if not self._users_loaded_as_root:
+            self.load_enrolled_users(as_root=False)
         if show_toast:
-            self.add_toast(Adw.Toast.new("Status refreshed."))
+            self.add_toast(Adw.Toast.new(_("Status refreshed.")))
         return GLib.SOURCE_REMOVE
 
     def on_refresh_clicked(self):
+        self._users_loaded_as_root = False
         self.refresh_ui_async(show_toast=True)
         if self.view_stack.get_visible_child_name() == "diagnostics":
             self.run_diagnostics(as_root=False)
@@ -802,15 +847,17 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self._update_banner()
                 if self.state.get("is_enrolled", False):
                     if key == "bind_pcr7":
-                        self.add_toast(Adw.Toast.new("Use 'Change PIN' to re-seal your PIN with the updated PCR 7 setting."))
-                    elif key == "enable_keyring_unlock" and value and not self.state.get("keyring_pwd_saved", False):
-                        self.add_toast(Adw.Toast.new("Use 'Re-enroll PIN' to seal your login password for keyring auto-unlock."))
+                        self.add_toast(Adw.Toast.new(_("Use 'Change PIN' to re-seal your PIN with the updated PCR 7 setting.")))
+                    elif key == "enable_keyring_unlock":
+                        self.btn_sync_keyring.set_visible(bool(value))
+                        if value and not self.state.get("keyring_pwd_saved", False):
+                            self.add_toast(Adw.Toast.new(_("Use 'Re-enroll PIN' to seal your login password for keyring auto-unlock.")))
             else:
                 self._updating_ui = True
                 switch.set_active(not value)
                 self._updating_ui = False
                 if msg:
-                    self._show_alert("Configuration Update Failed", msg)
+                    self._show_alert(_("Configuration Update Failed"), msg)
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["config", "set", key, "true" if value else "false"], on_done, need_root=True)
@@ -842,7 +889,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 spin.set_value(self.state.get(key, 4))
                 self._updating_ui = False
                 if msg:
-                    self._show_alert("Configuration Update Failed", msg)
+                    self._show_alert(_("Configuration Update Failed"), msg)
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["config", "set", key, str(val)], on_done, need_root=True)
@@ -856,33 +903,43 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         rec_sec = int(self.spin_da_recovery.get_value())
         lock_sec = int(self.spin_da_lockout.get_value())
 
-        btn.set_sensitive(False)
-        self.spin_da_tries.set_sensitive(False)
-        self.spin_da_recovery.set_sensitive(False)
-        self.spin_da_lockout.set_sensitive(False)
+        def execute_apply(lockout_auth=None):
+            btn.set_sensitive(False)
+            self.spin_da_tries.set_sensitive(False)
+            self.spin_da_recovery.set_sensitive(False)
+            self.spin_da_lockout.set_sensitive(False)
 
-        def on_done(ok, msg):
-            self.spin_da_tries.set_sensitive(True)
-            self.spin_da_recovery.set_sensitive(True)
-            self.spin_da_lockout.set_sensitive(True)
-            if ok:
-                self.refresh_ui_async()
-                self.add_toast(Adw.Toast.new("TPM Dictionary Attack parameters updated."))
-            else:
-                self._update_da_apply_sensitive()
-                self._show_alert("DA Policy Update Failed", msg or "Failed to update TPM DA parameters.")
-            return GLib.SOURCE_REMOVE
+            def on_done(ok, msg):
+                self.spin_da_tries.set_sensitive(True)
+                self.spin_da_recovery.set_sensitive(True)
+                self.spin_da_lockout.set_sensitive(True)
+                if ok:
+                    self.refresh_ui_async()
+                    self.add_toast(Adw.Toast.new(_("TPM Dictionary Attack parameters updated.")))
+                else:
+                    self._update_da_apply_sensitive()
+                    self._show_alert(_("DA Policy Update Failed"), msg or _("Failed to update TPM DA parameters."))
+                return GLib.SOURCE_REMOVE
 
-        self.run_ctl_async(
-            [
+            cmd = [
                 "da-config",
                 "--max-tries", str(max_tries),
                 "--recovery-sec", str(rec_sec),
                 "--lockout-recovery", str(lock_sec),
-            ],
-            on_done,
-            need_root=True,
-        )
+            ]
+            if lockout_auth:
+                cmd += ["--lockout-auth", lockout_auth]
+            self.run_ctl_async(cmd, on_done, need_root=True)
+
+        if self.state.get("lockout_auth_set", False):
+            LockoutAuthDialog(
+                self,
+                _("Apply DA Policy"),
+                _("Enter the TPM Lockout hierarchy password to update hardware anti-hammering parameters."),
+                execute_apply,
+            ).present()
+        else:
+            execute_apply()
 
     def on_pam_toggle(self, switch, gparam):
         if getattr(self, "_updating_ui", False):
@@ -899,30 +956,47 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self._updating_ui = True
                 switch.set_active(not active)
                 self._updating_ui = False
-                self._show_alert("PAM Configuration Error", msg)
+                self._show_alert(_("PAM Configuration Error"), msg)
             else:
                 self.refresh_ui_async()
-                self.add_toast(Adw.Toast.new("PAM integration enabled." if active else "PAM integration disabled."))
+                self.add_toast(Adw.Toast.new(_("PAM integration enabled.") if active else _("PAM integration disabled.")))
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["pam", cmd], on_done, need_root=True)
 
     def on_reset_da_clicked(self, btn):
-        btn.set_sensitive(False)
+        def execute_reset(lockout_auth=None):
+            btn.set_sensitive(False)
 
-        def on_done(ok, msg):
-            btn.set_sensitive(True)
-            if ok:
-                self.refresh_ui_async()
-                self.add_toast(Adw.Toast.new("TPM Dictionary Attack lockout counter reset."))
-            else:
-                self._show_alert("Lockout Reset Failed", msg)
-            return GLib.SOURCE_REMOVE
+            def on_done(ok, msg):
+                btn.set_sensitive(True)
+                if ok:
+                    self.refresh_ui_async()
+                    self.add_toast(Adw.Toast.new(_("TPM Dictionary Attack lockout counter reset.")))
+                else:
+                    self._show_alert(_("Lockout Reset Failed"), msg)
+                return GLib.SOURCE_REMOVE
 
-        self.run_ctl_async(["da-reset"], on_done, need_root=True)
+            cmd = ["da-reset"]
+            if lockout_auth:
+                cmd += ["--lockout-auth", lockout_auth]
+            self.run_ctl_async(cmd, on_done, need_root=True)
+
+        if self.state.get("lockout_auth_set", False):
+            LockoutAuthDialog(
+                self,
+                _("Reset Lockout"),
+                _("Enter the TPM Lockout hierarchy password to reset the hardware lockout counter."),
+                execute_reset,
+            ).present()
+        else:
+            execute_reset()
 
     def on_test_pin_clicked(self, btn):
         VerifyPinDialog(self).present()
+
+    def on_sync_keyring_clicked(self, btn):
+        SyncKeyringDialog(self).present()
 
     def on_setup_pin_clicked(self, btn):
         if self.state.get("is_enrolled", False):
@@ -933,11 +1007,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
     def on_remove_pin_clicked(self, btn):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Remove PIN?",
-            body="Are you sure you want to remove your PIN? You will need to use your standard password."
+            heading=_("Remove PIN?"),
+            body=_("Are you sure you want to remove your PIN? You will need to use your standard password.")
         )
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("remove", "Remove")
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("remove", _("Remove"))
         dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_response(d, resp):
@@ -947,19 +1021,126 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self.btn_remove.set_sensitive(False)
                 self.btn_enroll.set_sensitive(False)
                 self.btn_test.set_sensitive(False)
+                self.btn_sync_keyring.set_sensitive(False)
 
                 def on_done(ok, msg):
                     self.btn_remove.set_sensitive(True)
                     self.btn_enroll.set_sensitive(True)
                     self.btn_test.set_sensitive(True)
+                    self.btn_sync_keyring.set_sensitive(True)
                     if not ok and msg:
-                        self._show_alert("Remove PIN Failed", msg)
+                        self._show_alert(_("Remove PIN Failed"), msg)
                     elif ok:
-                        self.add_toast(Adw.Toast.new("PIN enrollment removed."))
+                        self.add_toast(Adw.Toast.new(_("PIN enrollment removed.")))
+                        self._users_loaded_as_root = False
                     self.refresh_ui_async()
                     return GLib.SOURCE_REMOVE
 
                 self.run_ctl_async(cmd, on_done, need_root=True)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _clear_user_rows(self):
+        for row in self._user_rows:
+            self.grp_users.remove(row)
+        self._user_rows.clear()
+
+    def load_enrolled_users(self, as_root=False):
+        if not self.state.get("host_installed", True):
+            return
+        self.btn_load_users.set_sensitive(False)
+
+        def on_done(rc, out, err):
+            self.btn_load_users.set_sensitive(self.state.get("host_installed", True))
+            if rc != 0 or not out.startswith("["):
+                if as_root and (err or out):
+                    self._show_alert(_("Failed to List Enrolled Users"), err or out)
+                return GLib.SOURCE_REMOVE
+            try:
+                users = json.loads(out)
+            except Exception:
+                return GLib.SOURCE_REMOVE
+
+            if as_root:
+                self._users_loaded_as_root = True
+
+            self._clear_user_rows()
+            if self._users_loaded_as_root or os.geteuid() == 0:
+                self.row_users_ctrl.set_subtitle(
+                    _("Showing all enrolled system accounts (%d found)") % len(users)
+                )
+            else:
+                self.row_users_ctrl.set_subtitle(
+                    _("Showing current user (load all users as administrator)")
+                )
+
+            if not users:
+                empty_row = Adw.ActionRow()
+                empty_row.set_use_markup(False)
+                empty_row.set_title(_("No enrolled users found"))
+                empty_row.set_subtitle(_("Enroll a PIN above to register an account."))
+                self.grp_users.add(empty_row)
+                self._user_rows.append(empty_row)
+                return GLib.SOURCE_REMOVE
+
+            for entry in users:
+                uname = entry.get("user", "unknown")
+                uid_val = entry.get("uid", "")
+                tags = []
+                if entry.get("pcr7_bound", False):
+                    tags.append(_("PCR 7 Bound"))
+                if entry.get("keyring_pwd_saved", False):
+                    tags.append(_("Keyring Auto-Unlock"))
+                if not tags:
+                    tags.append(_("Hardware PIN Enrolled"))
+
+                row = Adw.ActionRow()
+                row.set_use_markup(False)
+                row.set_title(f"{uname} (UID {uid_val})")
+                row.set_subtitle(" • ".join(tags))
+                row.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
+
+                btn_rm = Gtk.Button(label=_("Remove PIN"))
+                btn_rm.add_css_class("destructive-action")
+                btn_rm.set_valign(Gtk.Align.CENTER)
+                btn_rm.connect("clicked", lambda _b, u=uname, r=row: self.on_remove_user_pin(u, r))
+                row.add_suffix(btn_rm)
+
+                self.grp_users.add(row)
+                self._user_rows.append(row)
+            return GLib.SOURCE_REMOVE
+
+        self.run_ctl_raw_async(["list", "--json"], on_done, need_root=as_root)
+
+    def on_remove_user_pin(self, target_user, row_widget):
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=_("Remove PIN for %s?") % target_user,
+            body=_("Are you sure you want to remove the enrolled PIN for %s? That account will fall back to its system password.") % target_user
+        )
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("remove", _("Remove"))
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_response(d, resp):
+            if resp == "remove":
+                row_widget.set_sensitive(False)
+
+                def on_done(ok, msg):
+                    if ok:
+                        if row_widget in self._user_rows:
+                            self.grp_users.remove(row_widget)
+                            self._user_rows.remove(row_widget)
+                        self.add_toast(Adw.Toast.new(_("PIN enrollment removed for %s.") % target_user))
+                        self.refresh_ui_async()
+                    else:
+                        row_widget.set_sensitive(True)
+                        if msg:
+                            self._show_alert(_("Remove PIN Failed"), msg)
+                    return GLib.SOURCE_REMOVE
+
+                self.run_ctl_async(["remove", "--user", target_user], on_done, need_root=True)
 
         dialog.connect("response", on_response)
         dialog.present()
@@ -972,8 +1153,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
     def run_diagnostics(self, as_root=False):
         self.btn_diag_run.set_sensitive(False)
         self.btn_diag_root.set_sensitive(False)
-        self.row_diag_summary.set_title("Running Diagnostics…")
-        self.row_diag_summary.set_subtitle("Inspecting TPM hardware, PAM integration, and system configuration")
+        self.row_diag_summary.set_title(_("Running Diagnostics…"))
+        self.row_diag_summary.set_subtitle(_("Inspecting TPM hardware, PAM integration, and system configuration"))
 
         target_user = self.state.get("user")
         cmd = ["doctor", "--json"]
@@ -993,8 +1174,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                     parsed = None
 
             if parsed is None:
-                self.row_diag_summary.set_title("Diagnostics Failed")
-                self.row_diag_summary.set_subtitle(err or out or "Unable to run tpm-pin-ctl doctor.")
+                self.row_diag_summary.set_title(_("Diagnostics Failed"))
+                self.row_diag_summary.set_subtitle(err or out or _("Unable to run tpm-pin-ctl doctor."))
                 self.btn_diag_copy.set_sensitive(False)
                 self._last_diag_report = ""
                 return GLib.SOURCE_REMOVE
@@ -1005,12 +1186,16 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             checks = parsed.get("checks", [])
 
             if failed > 0:
-                self.row_diag_summary.set_title(f"{failed} Issue{'s' if failed != 1 else ''} Detected")
+                self.row_diag_summary.set_title(
+                    _("%d Issue Detected") % failed if failed == 1 else _("%d Issues Detected") % failed
+                )
             elif warned > 0:
-                self.row_diag_summary.set_title(f"Healthy with {warned} Warning{'s' if warned != 1 else ''}")
+                self.row_diag_summary.set_title(
+                    _("Healthy with %d Warning") % warned if warned == 1 else _("Healthy with %d Warnings") % warned
+                )
             else:
-                self.row_diag_summary.set_title("All Systems Healthy")
-            self.row_diag_summary.set_subtitle(f"{passed} passed • {warned} warnings • {failed} failures")
+                self.row_diag_summary.set_title(_("All Systems Healthy"))
+            self.row_diag_summary.set_subtitle(_("%d passed • %d warnings • %d failures") % (passed, warned, failed))
 
             icon_map = {
                 "pass": ("emblem-ok-symbolic", "success"),
@@ -1056,32 +1241,32 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         display = Gdk.Display.get_default()
         if display:
             display.get_clipboard().set(self._last_diag_report)
-            self.add_toast(Adw.Toast.new("Diagnostic report copied to clipboard."))
+            self.add_toast(Adw.Toast.new(_("Diagnostic report copied to clipboard.")))
 
     def on_about_clicked(self):
         if hasattr(Adw, "AboutDialog"):
             dlg = Adw.AboutDialog(
-                application_name="Secure PIN Settings",
+                application_name=_("Secure PIN Settings"),
                 application_icon=APP_ID,
                 version=APP_VERSION,
                 developer_name="Secure PIN Team",
                 license_type=Gtk.License.GPL_3_0,
                 website="https://github.com/steacep/secure-pin-for-linux",
                 issue_url="https://github.com/steacep/secure-pin-for-linux/issues",
-                comments="Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux.",
+                comments=_("Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux."),
             )
             dlg.present(self)
         else:
             win = Adw.AboutWindow(
                 transient_for=self,
-                application_name="Secure PIN Settings",
+                application_name=_("Secure PIN Settings"),
                 application_icon=APP_ID,
                 version=APP_VERSION,
                 developer_name="Secure PIN Team",
                 license_type=Gtk.License.GPL_3_0,
                 website="https://github.com/steacep/secure-pin-for-linux",
                 issue_url="https://github.com/steacep/secure-pin-for-linux/issues",
-                comments="Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux.",
+                comments=_("Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux."),
             )
             win.present()
 
@@ -1091,7 +1276,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             heading=title,
             body=msg
         )
-        dialog.add_response("ok", "OK")
+        dialog.add_response("ok", _("OK"))
         dialog.present()
 
 
@@ -1100,10 +1285,11 @@ class EnrollPinDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title("Re-enroll PIN" if parent_win.state.get("is_enrolled", False) else "Set Up PIN")
-        self.set_default_size(480, 480)
+        self.set_title(_("Re-enroll PIN") if parent_win.state.get("is_enrolled", False) else _("Set Up PIN"))
+        self.set_default_size(480, 520)
         self.parent_win = parent_win
         self.need_pwd = bool(self.parent_win.state.get("enable_keyring_unlock", True))
+        self.need_owner_auth = bool(self.parent_win.state.get("owner_auth_set", False))
         self._busy = False
         self.connect("close-request", lambda *_: self._busy)
 
@@ -1113,26 +1299,36 @@ class EnrollPinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title("Enter PIN Details")
+        grp.set_title(_("Enter PIN Details"))
         if self.need_pwd:
-            grp.set_description("Your current login password is verified locally and sealed inside the TPM for keyring auto-unlock.")
+            grp.set_description(_("Your current login password is verified locally and sealed inside the TPM for keyring auto-unlock."))
+
+        self.row_owner_auth = Adw.PasswordEntryRow()
+        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        if self.need_owner_auth:
+            grp.add(self.row_owner_auth)
 
         self.row_pwd = Adw.PasswordEntryRow()
-        self.row_pwd.set_title("Current Login Password")
+        self.row_pwd.set_title(_("Current Login Password"))
         self.row_pwd_confirm = Adw.PasswordEntryRow()
-        self.row_pwd_confirm.set_title("Confirm Login Password")
+        self.row_pwd_confirm.set_title(_("Confirm Login Password"))
         if self.need_pwd:
             grp.add(self.row_pwd)
             grp.add(self.row_pwd_confirm)
 
         self.row_pin = Adw.PasswordEntryRow()
-        self.row_pin.set_title("New PIN")
+        self.row_pin.set_title(_("New PIN"))
         grp.add(self.row_pin)
 
         self.row_confirm = Adw.PasswordEntryRow()
-        self.row_confirm.set_title("Confirm PIN")
+        self.row_confirm.set_title(_("Confirm PIN"))
         grp.add(self.row_confirm)
 
+        if self.need_owner_auth:
+            self.row_owner_auth.connect(
+                "entry-activated",
+                lambda w: self.row_pwd.grab_focus() if self.need_pwd else self.row_pin.grab_focus(),
+            )
         if self.need_pwd:
             self.row_pwd.connect("entry-activated", lambda w: self.row_pwd_confirm.grab_focus())
             self.row_pwd_confirm.connect("entry-activated", lambda w: self.row_pin.grab_focus())
@@ -1144,11 +1340,11 @@ class EnrollPinDialog(Adw.Window):
         btn_box.set_margin_top(16)
         btn_box.set_margin_bottom(8)
 
-        self.btn_cancel = Gtk.Button(label="Cancel")
+        self.btn_cancel = Gtk.Button(label=_("Cancel"))
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_save = Gtk.Button(label="Save PIN")
+        self.btn_save = Gtk.Button(label=_("Save PIN"))
         self.btn_save.add_css_class("suggested-action")
         self.btn_save.connect("clicked", self.on_save)
         btn_box.append(self.btn_save)
@@ -1161,23 +1357,30 @@ class EnrollPinDialog(Adw.Window):
     def on_save(self, btn):
         if self._busy:
             return
+        owner_auth = self.row_owner_auth.get_text() if self.need_owner_auth else ""
         pwd = self.row_pwd.get_text() if self.need_pwd else ""
         confirm_pwd = self.row_pwd_confirm.get_text() if self.need_pwd else ""
         pin = self.row_pin.get_text()
         confirm = self.row_confirm.get_text()
 
+        if self.need_owner_auth and not owner_auth:
+            self._show_err(_("Please enter the TPM Owner hierarchy password."))
+            return
+        if self.need_owner_auth and _has_control_chars(owner_auth):
+            self._show_err(_("TPM Owner hierarchy password cannot contain newline or control characters."))
+            return
         if self.need_pwd and not pwd:
-            self._show_err("Please enter your current login password (or disable Auto-Unlock Desktop Keyring).")
+            self._show_err(_("Please enter your current login password (or disable Auto-Unlock Desktop Keyring)."))
             return
         if self.need_pwd and pwd != confirm_pwd:
-            self._show_err("Login passwords do not match.")
+            self._show_err(_("Login passwords do not match."))
             return
         if (self.need_pwd and (_has_control_chars(pwd) or _has_control_chars(confirm_pwd))) or \
            _has_control_chars(pin) or _has_control_chars(confirm):
-            self._show_err("PIN and password cannot contain newline or control characters.")
+            self._show_err(_("PIN and password cannot contain newline or control characters."))
             return
         if pin != confirm:
-            self._show_err("PINs do not match.")
+            self._show_err(_("PINs do not match."))
             return
 
         err_msg = _validate_pin_client(pin, self.parent_win.state)
@@ -1187,6 +1390,8 @@ class EnrollPinDialog(Adw.Window):
 
         input_data = f"{pwd}\n{confirm_pwd}\n{pin}\n{confirm}\n" if self.need_pwd else f"{pin}\n{confirm}\n"
 
+        if self.need_owner_auth:
+            self.row_owner_auth.set_text("")
         if self.need_pwd:
             self.row_pwd.set_text("")
             self.row_pwd_confirm.set_text("")
@@ -1199,6 +1404,8 @@ class EnrollPinDialog(Adw.Window):
 
         target_user = self.parent_win.state.get("user")
         cmd = ["enroll", "--user", target_user] if target_user and target_user != "unknown" else ["enroll"]
+        if owner_auth:
+            cmd += ["--owner-auth", owner_auth]
 
         def on_done(ok, msg):
             self._busy = False
@@ -1207,9 +1414,9 @@ class EnrollPinDialog(Adw.Window):
             if ok:
                 self.close()
                 self.parent_win.refresh_ui_async()
-                self.parent_win.add_toast(Adw.Toast.new("PIN enrolled and sealed in TPM 2.0."))
+                self.parent_win.add_toast(Adw.Toast.new(_("PIN enrolled and sealed in TPM 2.0.")))
             else:
-                self._show_err(f"Enrollment failed: {msg}")
+                self._show_err(_("Enrollment failed: %s") % msg)
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -1217,10 +1424,10 @@ class EnrollPinDialog(Adw.Window):
     def _show_err(self, msg):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Invalid Input",
+            heading=_("Invalid Input"),
             body=msg
         )
-        dialog.add_response("ok", "OK")
+        dialog.add_response("ok", _("OK"))
         dialog.present()
 
 
@@ -1229,9 +1436,10 @@ class ChangePinDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title("Change PIN")
-        self.set_default_size(480, 440)
+        self.set_title(_("Change PIN"))
+        self.set_default_size(520, 480)
         self.parent_win = parent_win
+        self.need_owner_auth = bool(self.parent_win.state.get("owner_auth_set", False))
         self._busy = False
         self.connect("close-request", lambda *_: self._busy)
 
@@ -1241,39 +1449,51 @@ class ChangePinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title("Rotate TPM PIN")
-        grp.set_description("Verify your current PIN to re-seal a new PIN while preserving any saved keyring password.")
+        grp.set_title(_("Rotate TPM PIN"))
+        grp.set_description(_("Verify your current PIN to re-seal a new PIN while preserving any saved keyring password."))
+
+        self.row_owner_auth = Adw.PasswordEntryRow()
+        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        if self.need_owner_auth:
+            grp.add(self.row_owner_auth)
 
         self.row_old = Adw.PasswordEntryRow()
-        self.row_old.set_title("Current PIN")
+        self.row_old.set_title(_("Current PIN"))
         grp.add(self.row_old)
 
         self.row_new = Adw.PasswordEntryRow()
-        self.row_new.set_title("New PIN")
+        self.row_new.set_title(_("New PIN"))
         grp.add(self.row_new)
 
         self.row_confirm = Adw.PasswordEntryRow()
-        self.row_confirm.set_title("Confirm New PIN")
+        self.row_confirm.set_title(_("Confirm New PIN"))
         grp.add(self.row_confirm)
 
+        if self.need_owner_auth:
+            self.row_owner_auth.connect("entry-activated", lambda w: self.row_old.grab_focus())
         self.row_old.connect("entry-activated", lambda w: self.row_new.grab_focus())
         self.row_new.connect("entry-activated", lambda w: self.row_confirm.grab_focus())
         self.row_confirm.connect("entry-activated", self.on_save)
 
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_box.set_halign(Gtk.Align.END)
         btn_box.set_margin_top(16)
         btn_box.set_margin_bottom(8)
 
-        self.btn_reenroll = Gtk.Button(label="Re-enroll / Update Password…")
+        self.btn_sync_kr = Gtk.Button(label=_("Sync Keyring…"))
+        self.btn_sync_kr.set_visible(bool(self.parent_win.state.get("enable_keyring_unlock", True)))
+        self.btn_sync_kr.connect("clicked", self.on_switch_sync_keyring)
+        btn_box.append(self.btn_sync_kr)
+
+        self.btn_reenroll = Gtk.Button(label=_("Re-enroll…"))
         self.btn_reenroll.connect("clicked", self.on_switch_reenroll)
         btn_box.append(self.btn_reenroll)
 
-        self.btn_cancel = Gtk.Button(label="Cancel")
+        self.btn_cancel = Gtk.Button(label=_("Cancel"))
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_save = Gtk.Button(label="Change PIN")
+        self.btn_save = Gtk.Button(label=_("Change PIN"))
         self.btn_save.add_css_class("suggested-action")
         self.btn_save.connect("clicked", self.on_save)
         btn_box.append(self.btn_save)
@@ -1282,6 +1502,12 @@ class ChangePinDialog(Adw.Window):
         page.add(grp)
         toolbar.set_content(page)
         self.set_content(toolbar)
+
+    def on_switch_sync_keyring(self, btn):
+        if self._busy:
+            return
+        self.close()
+        SyncKeyringDialog(self.parent_win).present()
 
     def on_switch_reenroll(self, btn):
         if self._busy:
@@ -1292,18 +1518,25 @@ class ChangePinDialog(Adw.Window):
     def on_save(self, btn):
         if self._busy:
             return
+        owner_auth = self.row_owner_auth.get_text() if self.need_owner_auth else ""
         old_pin = self.row_old.get_text()
         new_pin = self.row_new.get_text()
         confirm = self.row_confirm.get_text()
 
+        if self.need_owner_auth and not owner_auth:
+            self._show_err(_("Please enter the TPM Owner hierarchy password."))
+            return
+        if self.need_owner_auth and _has_control_chars(owner_auth):
+            self._show_err(_("TPM Owner hierarchy password cannot contain newline or control characters."))
+            return
         if not old_pin:
-            self._show_err("Please enter your current PIN.")
+            self._show_err(_("Please enter your current PIN."))
             return
         if _has_control_chars(old_pin) or _has_control_chars(new_pin) or _has_control_chars(confirm):
-            self._show_err("PINs cannot contain newline or control characters.")
+            self._show_err(_("PINs cannot contain newline or control characters."))
             return
         if new_pin != confirm:
-            self._show_err("New PINs do not match.")
+            self._show_err(_("New PINs do not match."))
             return
 
         err_msg = _validate_pin_client(new_pin, self.parent_win.state)
@@ -1312,6 +1545,8 @@ class ChangePinDialog(Adw.Window):
             return
 
         input_data = f"{old_pin}\n{new_pin}\n{confirm}\n"
+        if self.need_owner_auth:
+            self.row_owner_auth.set_text("")
         self.row_old.set_text("")
         self.row_new.set_text("")
         self.row_confirm.set_text("")
@@ -1320,21 +1555,25 @@ class ChangePinDialog(Adw.Window):
         self.btn_save.set_sensitive(False)
         self.btn_cancel.set_sensitive(False)
         self.btn_reenroll.set_sensitive(False)
+        self.btn_sync_kr.set_sensitive(False)
 
         target_user = self.parent_win.state.get("user")
         cmd = ["change-pin", "--user", target_user] if target_user and target_user != "unknown" else ["change-pin"]
+        if owner_auth:
+            cmd += ["--owner-auth", owner_auth]
 
         def on_done(ok, msg):
             self._busy = False
             self.btn_save.set_sensitive(True)
             self.btn_cancel.set_sensitive(True)
             self.btn_reenroll.set_sensitive(True)
+            self.btn_sync_kr.set_sensitive(True)
             self.parent_win.refresh_ui_async()
             if ok:
                 self.close()
-                self.parent_win.add_toast(Adw.Toast.new("PIN changed and re-sealed in TPM 2.0."))
+                self.parent_win.add_toast(Adw.Toast.new(_("PIN changed and re-sealed in TPM 2.0.")))
             else:
-                self._show_err(msg or "Failed to change PIN.")
+                self._show_err(msg or _("Failed to change PIN."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -1342,10 +1581,10 @@ class ChangePinDialog(Adw.Window):
     def _show_err(self, msg):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Change PIN Failed",
+            heading=_("Change PIN Failed"),
             body=msg
         )
-        dialog.add_response("ok", "OK")
+        dialog.add_response("ok", _("OK"))
         dialog.present()
 
 
@@ -1354,7 +1593,7 @@ class VerifyPinDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title("Test PIN")
+        self.set_title(_("Test PIN"))
         self.set_default_size(440, 290)
         self.parent_win = parent_win
         self._busy = False
@@ -1366,11 +1605,11 @@ class VerifyPinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title("Verify Enrolled PIN")
-        grp.set_description("Test unsealing your key against the hardware TPM 2.0.")
+        grp.set_title(_("Verify Enrolled PIN"))
+        grp.set_description(_("Test unsealing your key against the hardware TPM 2.0."))
 
         self.row_pin = Adw.PasswordEntryRow()
-        self.row_pin.set_title("Current PIN")
+        self.row_pin.set_title(_("Current PIN"))
         self.row_pin.connect("entry-activated", self.on_verify)
         grp.add(self.row_pin)
 
@@ -1379,11 +1618,11 @@ class VerifyPinDialog(Adw.Window):
         btn_box.set_margin_top(16)
         btn_box.set_margin_bottom(8)
 
-        self.btn_cancel = Gtk.Button(label="Cancel")
+        self.btn_cancel = Gtk.Button(label=_("Cancel"))
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_verify = Gtk.Button(label="Verify")
+        self.btn_verify = Gtk.Button(label=_("Verify"))
         self.btn_verify.add_css_class("suggested-action")
         self.btn_verify.connect("clicked", self.on_verify)
         btn_box.append(self.btn_verify)
@@ -1398,10 +1637,10 @@ class VerifyPinDialog(Adw.Window):
             return
         pin = self.row_pin.get_text()
         if not pin:
-            self._show_err("Please enter your PIN.")
+            self._show_err(_("Please enter your PIN."))
             return
         if _has_control_chars(pin):
-            self._show_err("PIN cannot contain newline or control characters.")
+            self._show_err(_("PIN cannot contain newline or control characters."))
             return
 
         input_data = f"{pin}\n"
@@ -1422,11 +1661,11 @@ class VerifyPinDialog(Adw.Window):
             if ok:
                 self.close()
                 if "keyring password successfully unsealed" in (msg or "").lower():
-                    self.parent_win.add_toast(Adw.Toast.new("PIN verified against TPM 2.0 (keyring unsealed)."))
+                    self.parent_win.add_toast(Adw.Toast.new(_("PIN verified against TPM 2.0 (keyring unsealed).")))
                 else:
-                    self.parent_win.add_toast(Adw.Toast.new("PIN verified against TPM 2.0."))
+                    self.parent_win.add_toast(Adw.Toast.new(_("PIN verified against TPM 2.0.")))
             else:
-                self._show_err(msg or "PIN verification failed.")
+                self._show_err(msg or _("PIN verification failed."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -1434,10 +1673,10 @@ class VerifyPinDialog(Adw.Window):
     def _show_err(self, msg):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Verification Failed",
+            heading=_("Verification Failed"),
             body=msg
         )
-        dialog.add_response("ok", "OK")
+        dialog.add_response("ok", _("OK"))
         dialog.present()
 
 
@@ -1446,9 +1685,10 @@ class SyncKeyringDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title("Sync Keyring Password")
-        self.set_default_size(480, 440)
+        self.set_title(_("Sync Keyring Password"))
+        self.set_default_size(480, 480)
         self.parent_win = parent_win
+        self.need_owner_auth = bool(self.parent_win.state.get("owner_auth_set", False))
         self._busy = False
         self.connect("close-request", lambda *_: self._busy)
 
@@ -1458,21 +1698,28 @@ class SyncKeyringDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title("Re-seal Login Password")
-        grp.set_description("Verify your current PIN and updated login password to restore automatic desktop keyring unlocking.")
+        grp.set_title(_("Re-seal Login Password"))
+        grp.set_description(_("Verify your current PIN and updated login password to restore automatic desktop keyring unlocking."))
+
+        self.row_owner_auth = Adw.PasswordEntryRow()
+        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        if self.need_owner_auth:
+            grp.add(self.row_owner_auth)
 
         self.row_pin = Adw.PasswordEntryRow()
-        self.row_pin.set_title("Current PIN")
+        self.row_pin.set_title(_("Current PIN"))
         grp.add(self.row_pin)
 
         self.row_pwd = Adw.PasswordEntryRow()
-        self.row_pwd.set_title("Current Login Password")
+        self.row_pwd.set_title(_("Current Login Password"))
         grp.add(self.row_pwd)
 
         self.row_pwd_confirm = Adw.PasswordEntryRow()
-        self.row_pwd_confirm.set_title("Confirm Login Password")
+        self.row_pwd_confirm.set_title(_("Confirm Login Password"))
         grp.add(self.row_pwd_confirm)
 
+        if self.need_owner_auth:
+            self.row_owner_auth.connect("entry-activated", lambda w: self.row_pin.grab_focus())
         self.row_pin.connect("entry-activated", lambda w: self.row_pwd.grab_focus())
         self.row_pwd.connect("entry-activated", lambda w: self.row_pwd_confirm.grab_focus())
         self.row_pwd_confirm.connect("entry-activated", self.on_sync)
@@ -1482,11 +1729,11 @@ class SyncKeyringDialog(Adw.Window):
         btn_box.set_margin_top(16)
         btn_box.set_margin_bottom(8)
 
-        self.btn_cancel = Gtk.Button(label="Cancel")
+        self.btn_cancel = Gtk.Button(label=_("Cancel"))
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_sync = Gtk.Button(label="Sync Keyring")
+        self.btn_sync = Gtk.Button(label=_("Sync Keyring"))
         self.btn_sync.add_css_class("suggested-action")
         self.btn_sync.connect("clicked", self.on_sync)
         btn_box.append(self.btn_sync)
@@ -1499,24 +1746,33 @@ class SyncKeyringDialog(Adw.Window):
     def on_sync(self, widget):
         if self._busy:
             return
+        owner_auth = self.row_owner_auth.get_text() if self.need_owner_auth else ""
         pin = self.row_pin.get_text()
         pwd = self.row_pwd.get_text()
         confirm_pwd = self.row_pwd_confirm.get_text()
 
+        if self.need_owner_auth and not owner_auth:
+            self._show_err(_("Please enter the TPM Owner hierarchy password."))
+            return
+        if self.need_owner_auth and _has_control_chars(owner_auth):
+            self._show_err(_("TPM Owner hierarchy password cannot contain newline or control characters."))
+            return
         if not pin:
-            self._show_err("Please enter your current PIN.")
+            self._show_err(_("Please enter your current PIN."))
             return
         if not pwd:
-            self._show_err("Please enter your current login password.")
+            self._show_err(_("Please enter your current login password."))
             return
         if pwd != confirm_pwd:
-            self._show_err("Login passwords do not match.")
+            self._show_err(_("Login passwords do not match."))
             return
         if _has_control_chars(pin) or _has_control_chars(pwd) or _has_control_chars(confirm_pwd):
-            self._show_err("PIN and password cannot contain newline or control characters.")
+            self._show_err(_("PIN and password cannot contain newline or control characters."))
             return
 
         input_data = f"{pin}\n{pwd}\n{confirm_pwd}\n"
+        if self.need_owner_auth:
+            self.row_owner_auth.set_text("")
         self.row_pin.set_text("")
         self.row_pwd.set_text("")
         self.row_pwd_confirm.set_text("")
@@ -1527,6 +1783,8 @@ class SyncKeyringDialog(Adw.Window):
 
         target_user = self.parent_win.state.get("user")
         cmd = ["sync-keyring", "--user", target_user] if target_user and target_user != "unknown" else ["sync-keyring"]
+        if owner_auth:
+            cmd += ["--owner-auth", owner_auth]
 
         def on_done(ok, msg):
             self._busy = False
@@ -1535,9 +1793,9 @@ class SyncKeyringDialog(Adw.Window):
             self.parent_win.refresh_ui_async()
             if ok:
                 self.close()
-                self.parent_win.add_toast(Adw.Toast.new("Keyring password synced in TPM 2.0."))
+                self.parent_win.add_toast(Adw.Toast.new(_("Keyring password synced in TPM 2.0.")))
             else:
-                self._show_err(msg or "Failed to sync keyring password.")
+                self._show_err(msg or _("Failed to sync keyring password."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -1545,10 +1803,74 @@ class SyncKeyringDialog(Adw.Window):
     def _show_err(self, msg):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading="Sync Keyring Failed",
+            heading=_("Sync Keyring Failed"),
             body=msg
         )
-        dialog.add_response("ok", "OK")
+        dialog.add_response("ok", _("OK"))
+        dialog.present()
+
+
+class LockoutAuthDialog(Adw.Window):
+    def __init__(self, parent_win, heading, body, on_submit):
+        super().__init__()
+        self.set_transient_for(parent_win)
+        self.set_modal(True)
+        self.set_title(heading)
+        self.set_default_size(440, 290)
+        self._on_submit = on_submit
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+        grp = Adw.PreferencesGroup()
+        grp.set_title(_("Lockout Authorization Required"))
+        grp.set_description(body)
+
+        self.row_auth = Adw.PasswordEntryRow()
+        self.row_auth.set_title(_("TPM Lockout Hierarchy Password"))
+        self.row_auth.connect("entry-activated", self._submit)
+        grp.add(self.row_auth)
+
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        btn_box.set_halign(Gtk.Align.END)
+        btn_box.set_margin_top(16)
+        btn_box.set_margin_bottom(8)
+
+        btn_cancel = Gtk.Button(label=_("Cancel"))
+        btn_cancel.connect("clicked", lambda b: self.close())
+        btn_box.append(btn_cancel)
+
+        btn_continue = Gtk.Button(label=_("Continue"))
+        btn_continue.add_css_class("suggested-action")
+        btn_continue.connect("clicked", self._submit)
+        btn_box.append(btn_continue)
+
+        grp.add(btn_box)
+        page.add(grp)
+        toolbar.set_content(page)
+        self.set_content(toolbar)
+
+    def _submit(self, widget):
+        auth = self.row_auth.get_text()
+        if not auth:
+            self._show_err(_("Please enter the TPM Lockout hierarchy password."))
+            return
+        if _has_control_chars(auth):
+            self._show_err(_("Password cannot contain newline or control characters."))
+            return
+        self.row_auth.set_text("")
+        self.close()
+        self._on_submit(auth)
+
+    def _show_err(self, msg):
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=_("Invalid Input"),
+            body=msg
+        )
+        dialog.add_response("ok", _("OK"))
         dialog.present()
 
 

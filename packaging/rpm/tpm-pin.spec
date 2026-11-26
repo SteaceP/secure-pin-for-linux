@@ -1,5 +1,5 @@
 Name:           tpm-pin
-Version:        1.0.10
+Version:        1.0.11
 Release:        1%{?dist}
 Summary:        Windows Hello-style TPM 2.0 PIN authentication for Linux
 
@@ -82,11 +82,17 @@ fi
 %{_datadir}/bash-completion/completions/tpm-pin-ctl
 %{_datadir}/zsh/site-functions/_tpm-pin-ctl
 %{_datadir}/fish/vendor_completions.d/tpm-pin-ctl.fish
-%{_datadir}/gnome-shell/extensions/secure-pin@coderage.pro/
 %dir %attr(0755,root,root) %{_sharedstatedir}/tpm-pin
 %dir %attr(0755,root,root) %{_sysconfdir}/tpm-pin
 
 %changelog
+* Thu Nov 26 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.11-1
+- Cache persistent TPM 2.0 primary storage key (0x81005450) with transient fallback
+- Support TPM ownerAuth/lockoutAuth hierarchy passwords across TPM engine, CLI, and GUI
+- Add per-user software failed-attempt guard before global TPM DA lockout
+- Support in-place pam_sm_chauthtok keyring sync, direct GUI Sync Keyring button, and multi-user management
+- Add systemd run0 and KDE Plasma 6 (pam_kwallet6.so) support, align verify-helper paths, add gettext i18n, and remove GNOME Shell extension
+
 * Tue Nov 24 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.10-1
 - Track stale sealed keyring passwords via pam_sm_chauthtok and add sync-keyring command and GUI SyncKeyringDialog
 - Add LOG_AUTHPRIV pam_syslog auditing across PAM PIN authentication and password updates

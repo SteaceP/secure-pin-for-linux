@@ -1,6 +1,6 @@
 
 cmake_minimum_required(VERSION 3.16)
-project(tpm-pin VERSION 1.0.10 LANGUAGES C)
+project(tpm-pin VERSION 1.0.11 LANGUAGES C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 17)
@@ -222,12 +222,6 @@ if(NOT BUILD_GUI_ONLY)
     install(FILES packaging/completions/tpm-pin-ctl.fish
         DESTINATION ${CMAKE_INSTALL_DATADIR}/fish/vendor_completions.d
     )
-
-    install(FILES
-        gui/gnome-extension/extension.js
-        gui/gnome-extension/metadata.json
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/gnome-shell/extensions/secure-pin@coderage.pro
-    )
 endif()
 
 install(PROGRAMS gui/tpm-pin-settings
@@ -326,8 +320,6 @@ if(NOT BUILD_GUI_ONLY)
         /usr/share/zsh/site-functions
         /usr/share/fish
         /usr/share/fish/vendor_completions.d
-        /usr/share/gnome-shell
-        /usr/share/gnome-shell/extensions
     )
     set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 

@@ -66,6 +66,34 @@ TSS2_RC Esys_TR_SetAuth(
     ESYS_TR handle,
     TPM2B_AUTH const *authValue);
 
+TSS2_RC Esys_TR_FromTPMPublic(
+    ESYS_CONTEXT *esysContext,
+    TPM2_HANDLE tpm_handle,
+    ESYS_TR optionalSession1,
+    ESYS_TR optionalSession2,
+    ESYS_TR optionalSession3,
+    ESYS_TR *object);
+
+TSS2_RC Esys_ReadPublic(
+    ESYS_CONTEXT *esysContext,
+    ESYS_TR objectHandle,
+    ESYS_TR shandle1,
+    ESYS_TR shandle2,
+    ESYS_TR shandle3,
+    TPM2B_PUBLIC **outPublic,
+    TPM2B_NAME **name,
+    TPM2B_NAME **qualifiedName);
+
+TSS2_RC Esys_EvictControl(
+    ESYS_CONTEXT *esysContext,
+    ESYS_TR auth,
+    ESYS_TR objectHandle,
+    ESYS_TR shandle1,
+    ESYS_TR shandle2,
+    ESYS_TR shandle3,
+    TPMI_DH_PERSISTENT persistentHandle,
+    ESYS_TR *newObjectHandle);
+
 TSS2_RC Esys_CreatePrimary(
     ESYS_CONTEXT *esysContext,
     ESYS_TR primaryHandle,

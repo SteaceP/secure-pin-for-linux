@@ -586,7 +586,10 @@ static bool test_arch_distro_and_pam_stack(void) {
     if (!read_whole_file(local_login_path, updated, sizeof(updated)) ||
         !strstr(updated, "-auth      optional   pam_gnome_keyring.so") ||
         !strstr(updated, "-session   optional   pam_gnome_keyring.so auto_start") ||
-        !strstr(updated, "-session   optional   pam_kwallet5.so auto_start")) {
+        !strstr(updated, "-auth      optional   pam_kwallet5.so") ||
+        !strstr(updated, "-session   optional   pam_kwallet5.so auto_start") ||
+        !strstr(updated, "-auth      optional   pam_kwallet6.so") ||
+        !strstr(updated, "-session   optional   pam_kwallet6.so auto_start")) {
         unlink(local_login_link);
         unlink(local_login_path);
         return false;
@@ -829,13 +832,16 @@ static bool test_pam_service_allowlist(void) {
     if (!tpm_pin_is_service_enabled("hyprlock", true, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("swaylock", true, &cfg)) return false;
 
-    /* Sudo / doas / su-l follow enable_sudo; Polkit / pkexec follow enable_polkit */
+    /* Sudo / doas / su-l follow enable_sudo; Polkit / pkexec follow enable_polkit; run0 follows either */
     cfg.enable_sudo = true;
     cfg.enable_polkit = false;
     if (!tpm_pin_is_service_enabled("sudo", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("sudo", true, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("doas", false, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("su-l", false, &cfg)) return false;
+    if (!tpm_pin_is_service_enabled("run0", false, &cfg)) return false;
+    if (tpm_pin_is_service_enabled("run0", true, &cfg)) return false;
+    if (!tpm_pin_is_service_enabled("systemd-run0", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("polkit-1", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("polkit", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("pkexec", false, &cfg)) return false;
@@ -844,12 +850,17 @@ static bool test_pam_service_allowlist(void) {
     cfg.enable_polkit = true;
     if (tpm_pin_is_service_enabled("sudo", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("doas", false, &cfg)) return false;
+    if (!tpm_pin_is_service_enabled("run0", false, &cfg)) return false;
+    if (tpm_pin_is_service_enabled("run0", true, &cfg)) return false;
+    if (!tpm_pin_is_service_enabled("systemd-run0", false, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("polkit-1", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("polkit-1", true, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("polkit", false, &cfg)) return false;
     if (!tpm_pin_is_service_enabled("pkexec", false, &cfg)) return false;
 
     cfg.enable_polkit = false;
+    if (tpm_pin_is_service_enabled("run0", false, &cfg)) return false;
+    if (tpm_pin_is_service_enabled("systemd-run0", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("polkit-1", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("polkit", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("pkexec", false, &cfg)) return false;
@@ -1273,6 +1284,52 @@ static bool test_tpm_stale_and_sync_keyring(void) {
 
     tpm_pin_config_t verify_cfg = cfg;
     verify_cfg.min_length = 4;
+    if (!tpm_pin_verify_user(uid, "6194", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        strcmp(unsealed, "NewPwd2!") != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Per-user software attempt guard before global TPM DA lockout */
+    verify_cfg.da_max_tries = 2;
+    if (tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (tpm_pin_verify_user(uid, "9999", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 1) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (tpm_pin_verify_user(uid, "8888", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    /* Correct PIN must be blocked by per-user software guard with TPM2_RC_LOCKOUT */
+    tpm_rc = 0;
+    if (tpm_pin_verify_user(uid, "6194", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        !tpm_pin_rc_is_lockout((uint32_t)tpm_rc)) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_get_user_status(uid, &verify_cfg, &st) || !st.is_locked_out || st.failed_tries < 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    /* Resetting per-user counter restores PIN verification */
+    if (!tpm_pin_reset_user_failed_tries(uid, &verify_cfg) ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
     if (!tpm_pin_verify_user(uid, "6194", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
         strcmp(unsealed, "NewPwd2!") != 0) {
         tpm_pin_remove_user(uid, &cfg);

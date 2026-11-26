@@ -28,12 +28,9 @@ python3 -m py_compile gui/tpm-pin-settings
 echo "Python syntax check: PASSED"
 
 echo ""
-echo "=== Checking Shell Completions & GNOME Extension Syntax ==="
+echo "=== Checking Shell Completions ==="
 bash -n packaging/completions/tpm-pin-ctl.bash
-if command -v node >/dev/null 2>&1; then
-    node --check gui/gnome-extension/extension.js
-fi
-echo "Completion & extension checks: PASSED"
+echo "Completion checks: PASSED"
 
 echo ""
 echo "=== Running Automated Tests ==="

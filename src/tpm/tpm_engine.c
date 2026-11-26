@@ -164,6 +164,48 @@ TSS2_RC tpm_engine_init(const char *tcti_conf, ESYS_CONTEXT **esys_ctx) {
         return rc;
     }
 
+    const char *env_owner = secure_getenv("TPM_PIN_OWNER_AUTH");
+    const char *env_lockout = secure_getenv("TPM_PIN_LOCKOUT_AUTH");
+    (void)tpm_engine_set_hierarchy_auth(*esys_ctx, env_owner, env_lockout);
+
+    return TSS2_RC_SUCCESS;
+}
+
+TSS2_RC tpm_engine_set_hierarchy_auth(ESYS_CONTEXT *ctx, const char *owner_auth, const char *lockout_auth) {
+    if (!ctx) return TSS2_ESYS_RC_BAD_REFERENCE;
+
+    if (owner_auth && owner_auth[0] != '\0') {
+        size_t len = strlen(owner_auth);
+        TPM2B_AUTH auth;
+        memset(&auth, 0, sizeof(auth));
+        if (len > sizeof(auth.buffer)) {
+            return TSS2_ESYS_RC_BAD_REFERENCE;
+        }
+        auth.size = (UINT16)len;
+        memcpy(auth.buffer, owner_auth, len);
+        TSS2_RC rc = Esys_TR_SetAuth(ctx, ESYS_TR_RH_OWNER, &auth);
+        tpm_pin_zero(&auth, sizeof(auth));
+        if (rc != TSS2_RC_SUCCESS) {
+            return rc;
+        }
+    }
+
+    if (lockout_auth && lockout_auth[0] != '\0') {
+        size_t len = strlen(lockout_auth);
+        TPM2B_AUTH auth;
+        memset(&auth, 0, sizeof(auth));
+        if (len > sizeof(auth.buffer)) {
+            return TSS2_ESYS_RC_BAD_REFERENCE;
+        }
+        auth.size = (UINT16)len;
+        memcpy(auth.buffer, lockout_auth, len);
+        TSS2_RC rc = Esys_TR_SetAuth(ctx, ESYS_TR_RH_LOCKOUT, &auth);
+        tpm_pin_zero(&auth, sizeof(auth));
+        if (rc != TSS2_RC_SUCCESS) {
+            return rc;
+        }
+    }
+
     return TSS2_RC_SUCCESS;
 }
 
@@ -288,6 +330,82 @@ static TSS2_RC create_primary_storage_key(ESYS_CONTEXT *ctx, ESYS_TR *primaryHan
     return rc;
 }
 
+#define TPM_PIN_PERSISTENT_SRK_HANDLE ((TPM2_HANDLE)0x81005450U)
+
+static TSS2_RC acquire_primary_storage_key(ESYS_CONTEXT *ctx, ESYS_TR *primaryHandle, bool *out_is_persistent) {
+    if (!ctx || !primaryHandle || !out_is_persistent) return TSS2_ESYS_RC_BAD_REFERENCE;
+    *primaryHandle = ESYS_TR_NONE;
+    *out_is_persistent = false;
+
+    const TPMA_OBJECT req_attrs =
+        TPMA_OBJECT_RESTRICTED |
+        TPMA_OBJECT_DECRYPT |
+        TPMA_OBJECT_FIXEDTPM |
+        TPMA_OBJECT_FIXEDPARENT |
+        TPMA_OBJECT_SENSITIVEDATAORIGIN |
+        TPMA_OBJECT_USERWITHAUTH;
+
+    ESYS_TR pers = ESYS_TR_NONE;
+    TSS2_RC rc = Esys_TR_FromTPMPublic(
+        ctx,
+        TPM_PIN_PERSISTENT_SRK_HANDLE,
+        ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+        &pers
+    );
+    if (rc == TSS2_RC_SUCCESS && pers != ESYS_TR_NONE) {
+        TPM2B_PUBLIC *pub = NULL;
+        rc = Esys_ReadPublic(ctx, pers, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &pub, NULL, NULL);
+        bool valid = (rc == TSS2_RC_SUCCESS && pub != NULL &&
+                      (pub->publicArea.type == TPM2_ALG_ECC || pub->publicArea.type == TPM2_ALG_RSA) &&
+                      pub->publicArea.nameAlg == TPM2_ALG_SHA256 &&
+                      (pub->publicArea.objectAttributes & req_attrs) == req_attrs);
+        if (pub) {
+            Esys_Free(pub);
+        }
+        if (valid) {
+            *primaryHandle = pers;
+            *out_is_persistent = true;
+            return TSS2_RC_SUCCESS;
+        }
+        Esys_TR_Close(ctx, &pers);
+    }
+
+    rc = create_primary_storage_key(ctx, primaryHandle);
+    if (rc != TSS2_RC_SUCCESS) {
+        return rc;
+    }
+
+    ESYS_TR newPers = ESYS_TR_NONE;
+    TSS2_RC ev_rc = Esys_EvictControl(
+        ctx,
+        ESYS_TR_RH_OWNER,
+        *primaryHandle,
+        ESYS_TR_PASSWORD,
+        ESYS_TR_NONE,
+        ESYS_TR_NONE,
+        TPM_PIN_PERSISTENT_SRK_HANDLE,
+        &newPers
+    );
+    if (ev_rc == TSS2_RC_SUCCESS && newPers != ESYS_TR_NONE) {
+        Esys_FlushContext(ctx, *primaryHandle);
+        *primaryHandle = newPers;
+        *out_is_persistent = true;
+    } else {
+        *out_is_persistent = false;
+    }
+    return TSS2_RC_SUCCESS;
+}
+
+static void release_primary_storage_key(ESYS_CONTEXT *ctx, ESYS_TR *primaryHandle, bool is_persistent) {
+    if (!ctx || !primaryHandle || *primaryHandle == ESYS_TR_NONE) return;
+    if (is_persistent) {
+        Esys_TR_Close(ctx, primaryHandle);
+    } else {
+        Esys_FlushContext(ctx, *primaryHandle);
+    }
+    *primaryHandle = ESYS_TR_NONE;
+}
+
 TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
                            const uint8_t *auth, size_t auth_len,
                            bool bind_pcr7,
@@ -296,14 +414,15 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
     if (!ctx || !auth || !master_key || !out_priv || !out_pub) return TSS2_ESYS_RC_BAD_REFERENCE;
 
     ESYS_TR primaryHandle = ESYS_TR_NONE;
-    TSS2_RC rc = create_primary_storage_key(ctx, &primaryHandle);
+    bool is_persistent = false;
+    TSS2_RC rc = acquire_primary_storage_key(ctx, &primaryHandle, &is_persistent);
     if (rc != TSS2_RC_SUCCESS) return rc;
 
     TPM2B_SENSITIVE_CREATE inSensitive;
     memset(&inSensitive, 0, sizeof(inSensitive));
     if (auth_len > sizeof(inSensitive.sensitive.userAuth.buffer) ||
         key_len > sizeof(inSensitive.sensitive.data.buffer)) {
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return TSS2_ESYS_RC_BAD_REFERENCE;
     }
     inSensitive.sensitive.userAuth.size = (UINT16)auth_len;
@@ -335,7 +454,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         );
         if (rc != TSS2_RC_SUCCESS) {
             tpm_pin_zero(&inSensitive, sizeof(inSensitive));
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return rc;
         }
 
@@ -345,7 +464,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         if (rc != TSS2_RC_SUCCESS) {
             Esys_FlushContext(ctx, trialSession);
             tpm_pin_zero(&inSensitive, sizeof(inSensitive));
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return rc;
         }
 
@@ -354,7 +473,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         if (rc != TSS2_RC_SUCCESS) {
             Esys_FlushContext(ctx, trialSession);
             tpm_pin_zero(&inSensitive, sizeof(inSensitive));
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return rc;
         }
 
@@ -363,7 +482,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         if (rc != TSS2_RC_SUCCESS || !policyDigest) {
             Esys_FlushContext(ctx, trialSession);
             tpm_pin_zero(&inSensitive, sizeof(inSensitive));
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return (rc != TSS2_RC_SUCCESS) ? rc : TSS2_ESYS_RC_BAD_REFERENCE;
         }
 
@@ -398,7 +517,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
     );
     if (s_rc != TSS2_RC_SUCCESS) {
         tpm_pin_zero(&inSensitive, sizeof(inSensitive));
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return s_rc;
     }
     s_rc = Esys_TRSess_SetAttributes(ctx, authSession,
@@ -407,7 +526,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
     if (s_rc != TSS2_RC_SUCCESS) {
         tpm_pin_zero(&inSensitive, sizeof(inSensitive));
         Esys_FlushContext(ctx, authSession);
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return s_rc;
     }
 
@@ -447,7 +566,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         Esys_Free(outPublic);
     }
 
-    Esys_FlushContext(ctx, primaryHandle);
+    release_primary_storage_key(ctx, &primaryHandle, is_persistent);
     return rc;
 }
 
@@ -459,7 +578,8 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
     if (!ctx || !auth || !in_priv || !in_pub || !out_key || !out_key_len) return TSS2_ESYS_RC_BAD_REFERENCE;
 
     ESYS_TR primaryHandle = ESYS_TR_NONE;
-    TSS2_RC rc = create_primary_storage_key(ctx, &primaryHandle);
+    bool is_persistent = false;
+    TSS2_RC rc = acquire_primary_storage_key(ctx, &primaryHandle, &is_persistent);
     if (rc != TSS2_RC_SUCCESS) return rc;
 
     ESYS_TR itemHandle = ESYS_TR_NONE;
@@ -480,8 +600,34 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
         tpm_retry_backoff_ms(50U * (unsigned int)(attempt + 1));
     }
 
+    if (rc != TSS2_RC_SUCCESS && is_persistent) {
+        release_primary_storage_key(ctx, &primaryHandle, true);
+        is_persistent = false;
+        TSS2_RC fb_rc = create_primary_storage_key(ctx, &primaryHandle);
+        if (fb_rc == TSS2_RC_SUCCESS) {
+            for (int attempt = 0; attempt <= TPM_TRANSIENT_MAX_RETRIES; attempt++) {
+                rc = Esys_Load(
+                    ctx,
+                    primaryHandle,
+                    ESYS_TR_PASSWORD,
+                    ESYS_TR_NONE,
+                    ESYS_TR_NONE,
+                    in_priv,
+                    in_pub,
+                    &itemHandle
+                );
+                if (rc == TSS2_RC_SUCCESS || !tpm_pin_rc_is_transient(rc) || attempt == TPM_TRANSIENT_MAX_RETRIES) {
+                    break;
+                }
+                tpm_retry_backoff_ms(50U * (unsigned int)(attempt + 1));
+            }
+        } else {
+            rc = fb_rc;
+        }
+    }
+
     if (rc != TSS2_RC_SUCCESS) {
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return rc;
     }
 
@@ -489,7 +635,7 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
     memset(&authVal, 0, sizeof(authVal));
     if (auth_len > sizeof(authVal.buffer)) {
         Esys_FlushContext(ctx, itemHandle);
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return TSS2_ESYS_RC_BAD_REFERENCE;
     }
     authVal.size = (UINT16)auth_len;
@@ -498,7 +644,7 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
     if (rc != TSS2_RC_SUCCESS) {
         tpm_pin_zero(&authVal, sizeof(authVal));
         Esys_FlushContext(ctx, itemHandle);
-        Esys_FlushContext(ctx, primaryHandle);
+        release_primary_storage_key(ctx, &primaryHandle, is_persistent);
         return rc;
     }
 
@@ -568,7 +714,7 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
         if (s_rc != TSS2_RC_SUCCESS) {
             tpm_pin_zero(&authVal, sizeof(authVal));
             Esys_FlushContext(ctx, itemHandle);
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return s_rc;
         }
         rc = Esys_TRSess_SetAttributes(ctx, authSession,
@@ -607,7 +753,7 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
                 Esys_Free(outData);
             }
             Esys_FlushContext(ctx, itemHandle);
-            Esys_FlushContext(ctx, primaryHandle);
+            release_primary_storage_key(ctx, &primaryHandle, is_persistent);
             return TSS2_ESYS_RC_BAD_REFERENCE;
         }
         memcpy(out_key, outData->buffer, outData->size);
@@ -617,7 +763,7 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
     }
 
     Esys_FlushContext(ctx, itemHandle);
-    Esys_FlushContext(ctx, primaryHandle);
+    release_primary_storage_key(ctx, &primaryHandle, is_persistent);
     return rc;
 }
 

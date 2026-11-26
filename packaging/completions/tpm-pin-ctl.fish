@@ -25,6 +25,8 @@ complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from status doctor list" -l j
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from status enroll change-pin sync-keyring verify remove doctor" -l user -r -a "(__fish_complete_users)" -d "Target username"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "not __fish_seen_subcommand_from enable disable status" -a "enable disable status"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "__fish_seen_subcommand_from disable" -l uninstall -d "Clean uninstall mode"
+complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from enroll change-pin sync-keyring" -l owner-auth -r -d "TPM Owner hierarchy password"
+complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-reset da-config" -l lockout-auth -r -d "TPM Lockout hierarchy password"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-config" -l max-tries -r -d "Max failed attempts"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-config" -l recovery-sec -r -d "Cooldown recovery seconds"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-config" -l lockout-recovery -r -d "Lockout recovery seconds"

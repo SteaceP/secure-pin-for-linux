@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <pwd.h>
 #include <syslog.h>
+#include <libintl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -14,6 +15,8 @@
 #include <security/pam_ext.h>
 
 #include "tpm_pin.h"
+
+#define _(str) dgettext("tpm-pin", (str))
 
 static void pam_cleanup_secret(pam_handle_t *pamh, void *data, int error_status) {
     (void)pamh;
@@ -30,8 +33,13 @@ static const char *find_verify_helper(void) {
 #ifdef TPM_PIN_VERIFY_PATH
         TPM_PIN_VERIFY_PATH,
 #endif
-        "/usr/lib/tpm-pin/tpm-pin-verify",
         "/usr/libexec/tpm-pin-verify",
+        "/usr/lib/tpm-pin/tpm-pin-verify",
+        "/usr/lib/x86_64-linux-gnu/tpm-pin/tpm-pin-verify",
+        "/usr/lib/aarch64-linux-gnu/tpm-pin/tpm-pin-verify",
+        "/usr/lib64/tpm-pin-verify",
+        "/usr/local/libexec/tpm-pin-verify",
+        "/usr/local/lib/tpm-pin/tpm-pin-verify",
     };
 
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
@@ -197,7 +205,7 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
         input = strdup((const char *)authtok);
     } else {
         char *resp = NULL;
-        rc = pam_prompt(pamh, PAM_PROMPT_ECHO_OFF, &resp, "PIN or Password: ");
+        rc = pam_prompt(pamh, PAM_PROMPT_ECHO_OFF, &resp, "%s", _("PIN or Password: "));
         if (rc != PAM_SUCCESS || !resp) {
             return PAM_AUTHINFO_UNAVAIL;
         }
@@ -308,9 +316,9 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
 
     if (!(flags & PAM_SILENT)) {
         if (tpm_pin_rc_is_lockout((uint32_t)tpm_rc)) {
-            pam_info(pamh, "TPM Dictionary Attack Lockout active. Falling back to system password.");
+            pam_info(pamh, "%s", _("TPM Dictionary Attack Lockout active. Falling back to system password."));
         } else if (tpm_pin_rc_is_policy_fail((uint32_t)tpm_rc)) {
-            pam_info(pamh, "Secure Boot (PCR 7) state changed. Falling back to system password.");
+            pam_info(pamh, "%s", _("Secure Boot (PCR 7) state changed. Falling back to system password."));
         }
     }
 
@@ -381,12 +389,39 @@ int pam_sm_chauthtok(pam_handle_t *pamh, int flags, int argc, const char **argv)
         return PAM_IGNORE;
     }
 
+    const void *new_authtok = NULL;
+    if (cfg.enable_keyring_unlock && !(flags & PAM_SILENT) &&
+        pam_get_item(pamh, PAM_AUTHTOK, &new_authtok) == PAM_SUCCESS &&
+        new_authtok && ((const char *)new_authtok)[0] != '\0' &&
+        strlen((const char *)new_authtok) < TPM_PIN_MAX_PASSWORD_LEN) {
+        char *pin_resp = NULL;
+        if (pam_prompt(pamh, PAM_PROMPT_ECHO_OFF, &pin_resp, "%s",
+                       _("Current TPM PIN (to sync keyring, or Enter to skip): ")) == PAM_SUCCESS &&
+            pin_resp && pin_resp[0] != '\0') {
+            int tpm_rc = 0;
+            bool synced = tpm_pin_sync_keyring_password(
+                target_uid, pin_resp, (const char *)new_authtok, &cfg, &tpm_rc);
+            tpm_pin_zero(pin_resp, strlen(pin_resp));
+            free(pin_resp);
+            if (synced) {
+                pam_syslog(pamh, LOG_NOTICE,
+                           "Login password updated for uid=%u; sealed TPM keyring password synced in-place",
+                           (unsigned int)target_uid);
+                pam_info(pamh, "%s", _("Secure PIN: Sealed keyring password automatically updated in TPM 2.0."));
+                return PAM_IGNORE;
+            }
+        } else if (pin_resp) {
+            tpm_pin_zero(pin_resp, strlen(pin_resp));
+            free(pin_resp);
+        }
+    }
+
     if (tpm_pin_mark_keyring_stale(target_uid, &cfg)) {
         pam_syslog(pamh, LOG_NOTICE,
                    "Login password updated for uid=%u; sealed TPM keyring password marked stale",
                    (unsigned int)target_uid);
         if (!(flags & PAM_SILENT)) {
-            pam_info(pamh, "Secure PIN: Login password changed. Run 'sudo tpm-pin-ctl sync-keyring' (or open Secure PIN Settings) to update keyring auto-unlock.");
+            pam_info(pamh, "%s", _("Secure PIN: Login password changed. Run 'sudo tpm-pin-ctl sync-keyring' (or open Secure PIN Settings) to update keyring auto-unlock."));
         }
     }
 

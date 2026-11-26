@@ -14,6 +14,7 @@ typedef uint32_t  UINT32;
 typedef int32_t   INT32;
 typedef uint32_t  TPM2_HANDLE;
 typedef TPM2_HANDLE TPMI_DH_OBJECT;
+typedef TPM2_HANDLE TPMI_DH_PERSISTENT;
 typedef TPM2_HANDLE TPMI_RH_PROVISION;
 typedef TPM2_HANDLE TPMI_RH_LOCKOUT;
 typedef uint16_t  TPM2_ALG_ID;

@@ -1,3 +1,10 @@
+* Thu Nov 26 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.11-1
+- Cache persistent TPM 2.0 primary storage key (0x81005450) with transient fallback
+- Support TPM ownerAuth/lockoutAuth hierarchy passwords across TPM engine, CLI, and GUI
+- Add per-user software failed-attempt guard before global TPM DA lockout
+- Support in-place pam_sm_chauthtok keyring sync, direct GUI Sync Keyring button, and multi-user management
+- Add systemd run0 and KDE Plasma 6 (pam_kwallet6.so) support, align verify-helper paths, add gettext i18n, and remove GNOME Shell extension
+
 * Tue Nov 24 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.10-1
 - Track stale sealed keyring passwords via pam_sm_chauthtok and add sync-keyring command and GUI SyncKeyringDialog
 - Add LOG_AUTHPRIV pam_syslog auditing across PAM PIN authentication and password updates

@@ -24,7 +24,7 @@ extern "C" {
 #define TPM_PIN_MAGIC               0x54504D50  /* "TPMP" */
 #define TPM_PIN_VERSION             2
 #ifndef TPM_PIN_APP_VERSION
-#define TPM_PIN_APP_VERSION         "1.0.10"
+#define TPM_PIN_APP_VERSION         "1.0.11"
 #endif
 
 #define TPM_PIN_SALT_LEN            32
@@ -38,6 +38,8 @@ extern "C" {
 #define FLAG_PCR7_BOUND             (1 << 0)
 #define FLAG_KEYRING_PWD_STORED     (1 << 1)
 #define FLAG_KEYRING_PWD_STALE      (1 << 2)
+#define META_FAIL_COUNT_SHIFT       16
+#define META_FAIL_COUNT_MASK        0xFFFF0000U
 
 typedef struct {
     bool     digits_only;
@@ -130,6 +132,7 @@ bool tpm_pin_config_save(const char *path, const tpm_pin_config_t *cfg);
 /* TPM 2.0 Engine Functions */
 TSS2_RC tpm_engine_init(const char *tcti_conf, ESYS_CONTEXT **esys_ctx);
 void    tpm_engine_destroy(ESYS_CONTEXT **esys_ctx);
+TSS2_RC tpm_engine_set_hierarchy_auth(ESYS_CONTEXT *ctx, const char *owner_auth, const char *lockout_auth);
 TSS2_RC tpm_engine_get_status(ESYS_CONTEXT *ctx, tpm_pin_status_t *status);
 bool    tpm_engine_sysfs_present(void);
 void    tpm_engine_detect_sysfs_hardware(const char *mfg, const char *vendor_str, tpm_pin_status_t *status);
@@ -167,6 +170,8 @@ bool tpm_pin_get_user_enrollment_flags(uid_t uid, const tpm_pin_config_t *cfg,
 bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_is_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg);
 size_t tpm_pin_list_enrolled_users(const tpm_pin_config_t *cfg, uid_t *uids_out, size_t max_uids);
+uint32_t tpm_pin_get_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg);
+bool     tpm_pin_reset_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_status_t *status);
 
 /* Local System Password Verification (used by CLI enrollment, not PAM module) */
