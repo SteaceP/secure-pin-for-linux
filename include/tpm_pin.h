@@ -24,7 +24,7 @@ extern "C" {
 #define TPM_PIN_MAGIC               0x54504D50  /* "TPMP" */
 #define TPM_PIN_VERSION             2
 #ifndef TPM_PIN_APP_VERSION
-#define TPM_PIN_APP_VERSION         "1.0.12"
+#define TPM_PIN_APP_VERSION         "1.0.13"
 #endif
 
 #define TPM_PIN_SALT_LEN            32

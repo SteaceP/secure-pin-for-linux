@@ -22,9 +22,30 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib, GObject
 
 APP_ID = "io.github.securepin.Settings"
-APP_VERSION = "1.0.12"
+APP_VERSION = "1.0.13"
 COSMIC_APPLET_ID = "io.github.securepin.CosmicApplet"
 COSMIC_DESKTOP_ID = f"{COSMIC_APPLET_ID}.desktop"
+REPO_URL = "https://github.com/SteaceP/secure-pin-for-linux"
+WIKI_BASE_URL = f"{REPO_URL}/wiki"
+
+
+def wiki_url(path=""):
+    clean = (path or "").lstrip("/")
+    return f"{WIKI_BASE_URL}/{clean}" if clean else WIKI_BASE_URL
+
+
+def open_uri(parent_win, uri):
+    if hasattr(Gtk, "UriLauncher"):
+        try:
+            launcher = Gtk.UriLauncher(uri=uri)
+            launcher.launch(parent_win, None, None)
+            return
+        except Exception:
+            pass
+    try:
+        Gio.AppInfo.launch_default_for_uri(uri, None)
+    except Exception:
+        pass
 
 try:
     locale.setlocale(locale.LC_ALL, "")
@@ -277,187 +298,221 @@ HELP_TEXTS = {
     "grp_status": (
         _("Authentication Status"),
         _("Overview of your system's TPM 2.0 chip, encrypted communication channel, and your account's enrolled hardware PIN.\n\n"
-          "• All cryptographic operations occur inside the TPM silicon—PIN verification never stores your raw PIN on disk.")
+          "• All cryptographic operations occur inside the TPM silicon—PIN verification never stores your raw PIN on disk."),
+        "Settings-Guide#authentication-status",
     ),
     "row_tpm": (
         _("TPM 2.0 Security Processor"),
         _("Shows whether a TPM 2.0 security chip is detected and accessible.\n\n"
           "• /dev/tpmrm0 is intentionally restricted to root so unprivileged apps cannot tamper with TPM lockout counters.\n"
           "• Lockscreen apps verify PINs through a tightly scoped setuid-root helper (tpm-pin-verify), while enrollment and changes prompt via pkexec.\n"
-          "• If the TPM Owner hierarchy has a password set firmware-side, you will be prompted when sealing a PIN.")
+          "• If the TPM Owner hierarchy has a password set firmware-side, you will be prompted when sealing a PIN."),
+        "Security-Architecture#tpm-20-silicon-sealing-and-persistent-srk",
     ),
     "row_hw": (
         _("Hardware Architecture"),
         _("Identifies the TPM 2.0 implementation on your motherboard or CPU:\n\n"
           "• Discrete TPM (dTPM): Dedicated SPI/LPC security chip.\n"
           "• Firmware TPM (fTPM / PTT / Pluton): Integrated inside AMD PSP or Intel CSME firmware.\n"
-          "• Software TPM (swtpm): Used for isolated testing.")
+          "• Software TPM (swtpm): Used for isolated testing."),
+        "Security-Architecture#hardware-architecture",
     ),
     "row_bus": (
         _("Bus Sniffing Protection"),
         _("All authorization values and sealed key transfers between the CPU and TPM use salted AES-128-CFB parameter transit encryption.\n\n"
-          "• Prevents hardware SPI/LPC bus probing from reading PIN hashes or unsealed secrets in transit.")
+          "• Prevents hardware SPI/LPC bus probing from reading PIN hashes or unsealed secrets in transit."),
+        "Security-Architecture#bus-sniffing-protection",
     ),
     "row_enroll": (
         _("PIN Enrollment Status"),
         _("Shows whether the active user has a 32-byte high-entropy master key sealed in /var/lib/tpm-pin/<uid>/sealed.blob.\n\n"
           "• Test PIN: Tests live unsealing against the TPM chip.\n"
           "• Sync Keyring: Re-seals your login password after changing it with passwd.\n"
-          "• Set Up / Change PIN: Enrolls a new PIN or rotates your existing PIN without re-entering your login password.")
+          "• Set Up / Change PIN: Enrolls a new PIN or rotates your existing PIN without re-entering your login password."),
+        "Settings-Guide#pin-status-and-actions",
     ),
     "grp_scopes": (
         _("Authentication Scope"),
         _("Controls which local PAM services allow TPM PIN authentication.\n\n"
           "• Security guarantee: Remote, SSH, VPN, cron, xrdp, VNC, and non-local PAM sessions are always rejected regardless of these switches.\n"
-          "• Password fallback: Entering a full system password that does not match the PIN format bypasses the TPM cleanly without burning hardware lockout attempts.")
+          "• Password fallback: Entering a full system password that does not match the PIN format bypasses the TPM cleanly without burning hardware lockout attempts."),
+        "Settings-Guide#authentication-scope",
     ),
     "sw_login": (
         _("Login Screen"),
         _("Allows your TPM PIN at local display managers (GDM, SDDM, greetd, COSMIC Greeter, LightDM) and local console VT logins.\n\n"
-          "• Disable if you only want PIN unlock after signing in with your full password.")
+          "• Disable if you only want PIN unlock after signing in with your full password."),
+        "Settings-Guide#login-screen",
     ),
     "sw_lock": (
         _("Lock Screen"),
         _("Allows unlocking an active locked desktop session with your TPM PIN.\n\n"
-          "• Unprivileged screen lockers use /usr/lib/tpm-pin/tpm-pin-verify so desktop lockers never gain direct /dev/tpmrm0 access and cannot extract sealed keyring passwords.")
+          "• Unprivileged screen lockers use /usr/lib/tpm-pin/tpm-pin-verify so desktop lockers never gain direct /dev/tpmrm0 access and cannot extract sealed keyring passwords."),
+        "Settings-Guide#lock-screen",
     ),
     "sw_sudo": (
         _("Sudo & Terminal Elevation"),
         _("Allows TPM PIN verification for local sudo, doas, and su commands in terminals.\n\n"
-          "• Only honored on local sessions; SSH sessions always require your standard password or key.")
+          "• Only honored on local sessions; SSH sessions always require your standard password or key."),
+        "Settings-Guide#sudo-and-terminal-elevation",
     ),
     "sw_polkit": (
         _("Polkit Graphical Prompts"),
         _("Allows TPM PIN authorization for pkexec and graphical desktop administrator prompts (Settings, package managers, partition tools).\n\n"
-          "• Backed by the systemd polkit-agent-helper override (/etc/systemd/system/polkit-agent-helper@.service.d/tpm-pin.conf) granting sandboxed access to /dev/tpmrm0.")
+          "• Backed by the systemd polkit-agent-helper override (/etc/systemd/system/polkit-agent-helper@.service.d/tpm-pin.conf) granting sandboxed access to /dev/tpmrm0."),
+        "Settings-Guide#polkit-graphical-prompts",
     ),
     "sw_keyring": (
         _("Auto-Unlock Desktop Keyring"),
         _("When enabled, your verified login password is encrypted with AES-256-GCM under the TPM-sealed master key at enrollment time.\n\n"
           "• At local login, pam_tpm_pin supplies the unsealed password directly to pam_gnome_keyring / pam_kwallet so Wi-Fi secrets, browser keys, and SSH agents unlock automatically.\n"
-          "• Sudo, su, and Polkit sessions never unseal your keyring password.")
+          "• Sudo, su, and Polkit sessions never unseal your keyring password."),
+        "Settings-Guide#auto-unlock-desktop-keyring",
     ),
     "grp_pam": (
         _("System PAM Integration"),
         _("Manages the distro-native PAM configuration connecting Linux authentication stacks to pam_tpm_pin.so.\n\n"
-          "• Uses open_err=ignore and safe jump offsets so password fallback remains intact even if the module cannot load.")
+          "• Uses open_err=ignore and safe jump offsets so password fallback remains intact even if the module cannot load."),
+        "Settings-Guide#system-pam-integration",
     ),
     "sw_pam": (
         _("Enable TPM PIN in PAM"),
         _("Installs or removes pam_tpm_pin.so hooks in your distribution's PAM stack (Arch system-auth, Debian/Ubuntu pam-auth-update, Fedora authselect, or openSUSE pam.d) and manages the Polkit TPM drop-in.\n\n"
-          "• Turning this off disables PIN sign-in system-wide without deleting enrolled user PINs.")
+          "• Turning this off disables PIN sign-in system-wide without deleting enrolled user PINs."),
+        "Settings-Guide#system-pam-integration",
     ),
     "grp_cosmic": (
         _("COSMIC Desktop"),
-        _("Optional panel integration for the System76 COSMIC desktop environment.")
+        _("Optional panel integration for the System76 COSMIC desktop environment."),
+        "Settings-Guide#cosmic-desktop-integration",
     ),
     "sw_cosmic_applet": (
         _("Show Applet in COSMIC Panel"),
         _("Pins the native Secure PIN status applet (io.github.securepin.CosmicApplet) into your top COSMIC Panel layout.\n\n"
           "• Displays live PIN, PCR 7, keyring sync, and healthcheck state.\n"
           "• Highlights warnings/failures with remediation hints and quick links to Test PIN, Change PIN, Sync Keyring, and Diagnostics.\n"
-          "• Strictly opt-in; updates ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings.")
+          "• Strictly opt-in; updates ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings."),
+        "COSMIC-Panel-Applet",
     ),
     "grp_users": (
         _("Enrolled Users"),
         _("Lists accounts on this system that have a hardware TPM-sealed PIN in /var/lib/tpm-pin/<uid>.\n\n"
           "• Normal users only see their own enrollment status.\n"
-          "• Administrators can click Load All Users (via pkexec) to inspect or remove any user's PIN.")
+          "• Administrators can click Load All Users (via pkexec) to inspect or remove any user's PIN."),
+        "Settings-Guide#enrolled-users",
     ),
     "row_users_ctrl": (
         _("System Enrolled Accounts"),
         _("Queries tpm-pin-ctl list --json.\n\n"
-          "• Run Load All Users as administrator to enumerate and manage PIN enrollments across all local accounts.")
+          "• Run Load All Users as administrator to enumerate and manage PIN enrollments across all local accounts."),
+        "Settings-Guide#enrolled-users",
     ),
     "grp_policy": (
         _("PIN Complexity Policy"),
-        _("System-wide rules stored in /etc/tpm-pin/config.conf controlling allowed PIN formats during enrollment, PIN rotation, and PAM fast-path input filtering.")
+        _("System-wide rules stored in /etc/tpm-pin/config.conf controlling allowed PIN formats during enrollment, PIN rotation, and PAM fast-path input filtering."),
+        "Settings-Guide#pin-complexity-policy",
     ),
     "sw_digits": (
         _("Digits-Only PIN"),
         _("Restricts PINs to ASCII digits 0-9.\n\n"
-          "• Strongly recommended: when enabled, typing your full alphanumeric account password bypasses TPM hardware checks cleanly without using up Dictionary Attack attempts.")
+          "• Strongly recommended: when enabled, typing your full alphanumeric account password bypasses TPM hardware checks cleanly without using up Dictionary Attack attempts."),
+        "Settings-Guide#digits-only-pin",
     ),
     "sw_simple": (
         _("Block Simple PINs"),
         _("Rejects weak patterns during enrollment and Change PIN:\n\n"
           "• All identical digits (e.g. 111111)\n"
           "• Ascending or descending sequences (e.g. 123456, 654321)\n"
-          "• Short repeating cycles (e.g. 121212, 123123)")
+          "• Short repeating cycles (e.g. 121212, 123123)"),
+        "Settings-Guide#block-simple-pins",
     ),
     "spin_min": (
         _("Minimum PIN Length"),
         _("Shortest PIN byte length accepted (4-64).\n\n"
-          "• Recommended: 6 or more digits. Because TPM DA lockouts cap online brute-force guesses, a 6-digit PIN backed by max 5 attempts provides high security alongside convenience.")
+          "• Recommended: 6 or more digits. Because TPM DA lockouts cap online brute-force guesses, a 6-digit PIN backed by max 5 attempts provides high security alongside convenience."),
+        "Settings-Guide#minimum-and-maximum-pin-length",
     ),
     "spin_max": (
         _("Maximum PIN Length"),
         _("Longest PIN byte length allowed (4-64, default 32).\n\n"
-          "• Any input longer than max_length at a unified 'PIN or Password:' prompt is treated as a standard account password and routed directly to pam_unix.")
+          "• Any input longer than max_length at a unified 'PIN or Password:' prompt is treated as a standard account password and routed directly to pam_unix."),
+        "Settings-Guide#minimum-and-maximum-pin-length",
     ),
     "grp_tpm": (
         _("Hardware Anti-Hammering & Boot Protection"),
         _("Controls UEFI Secure Boot state binding and TPM 2.0 Dictionary Attack (DA) anti-brute-force protection.\n\n"
-          "• Protects against offline/online PIN guessing even if an attacker gains physical access.")
+          "• Protects against offline/online PIN guessing even if an attacker gains physical access."),
+        "Dictionary-Attack-and-PCR7",
     ),
     "sw_pcr": (
         _("Bind to Secure Boot (PCR 7)"),
         _("Ties TPM unsealing to UEFI Secure Boot Platform Configuration Register 7 (SHA-256).\n\n"
           "• Recommended: enabled on UEFI Secure Boot systems.\n"
           "• If firmware keys, bootloader shim, or Secure Boot state change, PIN unsealing refuses cleanly and falls back to password login until you re-seal with Change PIN.\n"
-          "• Note: changing this switch updates config.conf; run Change PIN to re-seal existing blobs.")
+          "• Note: changing this switch updates config.conf; run Change PIN to re-seal existing blobs."),
+        "Dictionary-Attack-and-PCR7#uefi-secure-boot-and-pcr-7",
     ),
     "row_da": (
         _("Dictionary Attack Lockout"),
         _("Displays current failed attempt counters and lockout state.\n\n"
           "• Hardware DA protection is enforced in TPM silicon and survives reboots.\n"
           "• A synchronized per-user software guard (/var/lib/tpm-pin/<uid>/da.state) with cooldown decay prevents one account's failed guesses from slipping past limits.\n"
-          "• Reset Lockout clears both hardware and user lockout counters (prompts for Lockout password if set in firmware).")
+          "• Reset Lockout clears both hardware and user lockout counters (prompts for Lockout password if set in firmware)."),
+        "Dictionary-Attack-and-PCR7#dictionary-attack-lockout",
     ),
     "spin_da_tries": (
         _("Max Failed Attempts"),
         _("Number of consecutive wrong PIN entries allowed before TPM Dictionary Attack lockout triggers.\n\n"
-          "• Recommended: 5 attempts.")
+          "• Recommended: 5 attempts."),
+        "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "spin_da_recovery": (
         _("Attempt Cooldown (seconds)"),
         _("Leaky-bucket decay time (seconds) needed for one failed attempt to clear automatically without triggering full lockout.\n\n"
-          "• Default: 600 s (10 minutes per attempt).")
+          "• Default: 600 s (10 minutes per attempt)."),
+        "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "spin_da_lockout": (
         _("Lockout Recovery (seconds)"),
         _("Cooldown window enforced after hitting the max failed attempt threshold before another TPM authorization attempt is permitted.\n\n"
-          "• Default: 86400 s (24 hours).")
+          "• Default: 86400 s (24 hours)."),
+        "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "row_da_apply": (
         _("Apply Hardware DA Policy"),
         _("Saves da_max_tries, da_recovery_time, and da_lockout_recovery to /etc/tpm-pin/config.conf and programs them directly into the TPM 2.0 chip via Esys_DictionaryAttackParameters.\n\n"
-          "• Prompts for TPM Lockout hierarchy authorization only if your firmware TPM has a lockout password configured.")
+          "• Prompts for TPM Lockout hierarchy authorization only if your firmware TPM has a lockout password configured."),
+        "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "grp_diag_ctrl": (
         _("System Health Check"),
         _("Runs tpm-pin-ctl doctor across hardware, permissions, PAM, systemd/Polkit, sealed blobs, and desktop integration.\n\n"
           "• Run Diagnostics: executes safe unprivileged checks immediately.\n"
-          "• Run as Admin: prompts via pkexec to additionally test live TPM blob loading (Esys_Load), live hardware DA counters, and hierarchy authorization flags.")
+          "• Run as Admin: prompts via pkexec to additionally test live TPM blob loading (Esys_Load), live hardware DA counters, and hierarchy authorization flags."),
+        "Healthcheck-and-Diagnostics",
     ),
     "dlg_owner_auth": (
         _("TPM Owner Hierarchy Password"),
         _("Required only because your TPM firmware currently has an Owner hierarchy authorization password configured (ownerAuthSet).\n\n"
-          "• Used solely to authorize creating or validating the Primary Storage Root Key (SRK) and passed securely via stdin (--owner-auth-stdin).")
+          "• Used solely to authorize creating or validating the Primary Storage Root Key (SRK) and passed securely via stdin (--owner-auth-stdin)."),
+        "Dictionary-Attack-and-PCR7#firmware-owner-and-lockout-passwords",
     ),
     "dlg_login_pwd": (
         _("Current Login Password"),
-        _("Used once to verify against local shadow credentials and encrypt your password with AES-256-GCM inside the TPM-sealed blob so GNOME/COSMIC Keyring or KWallet unlocks automatically when you sign in with your PIN.")
+        _("Used once to verify against local shadow credentials and encrypt your password with AES-256-GCM inside the TPM-sealed blob so GNOME/COSMIC Keyring or KWallet unlocks automatically when you sign in with your PIN."),
+        "Security-Architecture#sealed-credential-blobs-and-aad",
     ),
     "dlg_new_pin": (
         _("TPM Hardware PIN"),
         _("Follows your active policy in /etc/tpm-pin/config.conf (length, digits-only, and pattern rules).\n\n"
-          "• Never written to disk in plaintext; used solely to compute the TPM 2.0 SHA-256 policy digest and unseal authorization.")
+          "• Never written to disk in plaintext; used solely to compute the TPM 2.0 SHA-256 policy digest and unseal authorization."),
+        "Settings-Guide#pin-complexity-policy",
     ),
     "dlg_lockout_auth": (
         _("TPM Lockout Hierarchy Password"),
         _("Required when firmware has a Lockout hierarchy password set (lockoutAuthSet).\n\n"
-          "• Needed only for changing hardware DA parameters or resetting TPM DA lockout; normal PIN login and enrollment do not require it.")
+          "• Needed only for changing hardware DA parameters or resetting TPM DA lockout; normal PIN login and enrollment do not require it."),
+        "Dictionary-Attack-and-PCR7#firmware-owner-and-lockout-passwords",
     ),
 }
 
@@ -465,31 +520,37 @@ DIAG_HELP_TEXTS = {
     "tpm_device": (
         _("TPM 2.0 Device"),
         _("Verifies sysfs TPM 2.0 presence and identifies vendor/architecture (e.g., Pluton, AMD PSP fTPM, Intel PTT, or discrete TPM).\n\n"
-          "• Failure means the firmware TPM is disabled in BIOS/UEFI or the tpm_tis/tpm_crb kernel driver is not loaded.")
+          "• Failure means the firmware TPM is disabled in BIOS/UEFI or the tpm_tis/tpm_crb kernel driver is not loaded."),
+        "Healthcheck-and-Diagnostics#tpm_device",
     ),
     "tpm_device_perms": (
         _("TPM Device Permission Hardening"),
         _("Confirms /dev/tpmrm0 is owned by root without world-write bits and that no deprecated /etc/udev/rules.d/70-tpm-pin.rules override exists.\n\n"
-          "• World-accessible /dev/tpmrm* would let unprivileged processes hammer TPM DA counters.")
+          "• World-accessible /dev/tpmrm* would let unprivileged processes hammer TPM DA counters."),
+        "Healthcheck-and-Diagnostics#tpm_device_perms",
     ),
     "tpm_da_lockout": (
         _("TPM DA Lockout State"),
         _("Checks both the per-user software anti-hammering guard (da.state) and, when run as admin, live TPM hardware DA counters.\n\n"
-          "• Any non-zero failure count warns early; hitting the max limit triggers lockout until cooldown expires or da-reset runs.")
+          "• Any non-zero failure count warns early; hitting the max limit triggers lockout until cooldown expires or da-reset runs."),
+        "Healthcheck-and-Diagnostics#tpm_da_lockout",
     ),
     "config_integrity": (
         _("System Configuration Integrity"),
-        _("Audits /etc/tpm-pin/config.conf using lstat() to verify it is a regular root-owned file (not a symlink or group/world-writable) and that at least one PIN scope is active.")
+        _("Audits /etc/tpm-pin/config.conf using lstat() to verify it is a regular root-owned file (not a symlink or group/world-writable) and that at least one PIN scope is active."),
+        "Healthcheck-and-Diagnostics#config_integrity",
     ),
     "tpm_verify_helper": (
         _("Lockscreen Setuid Helper"),
         _("Verifies tpm-pin-verify exists as a root-owned setuid executable (mode 04755).\n\n"
-          "• Enables unprivileged desktop screen lockers to verify PINs against the root-protected /dev/tpmrm0 device without leaking sealed keyring passwords.")
+          "• Enables unprivileged desktop screen lockers to verify PINs against the root-protected /dev/tpmrm0 device without leaking sealed keyring passwords."),
+        "Healthcheck-and-Diagnostics#tpm_verify_helper",
     ),
     "pam_module": (
         _("PAM Module Binary"),
         _("Verifies pam_tpm_pin.so ownership/permissions and performs a live dlopen() + dlsym() load test for all required PAM symbols.\n\n"
-          "• Catches broken OpenSSL/libtss2/PAM ABI mismatches before they can affect logins.")
+          "• Catches broken OpenSSL/libtss2/PAM ABI mismatches before they can affect logins."),
+        "Healthcheck-and-Diagnostics#pam_module",
     ),
     "pam_integration": (
         _("System PAM Integration"),
@@ -497,51 +558,60 @@ DIAG_HELP_TEXTS = {
           "• pam_tpm_pin.so is placed BEFORE pam_unix.so\n"
           "• open_err=ignore is set to prevent lockouts\n"
           "• [success=N] relative jump offsets align with pam_unix.so\n"
-          "• Passive password sync hook (pam_sm_chauthtok) and Arch system-local-login keyring hooks are intact.")
+          "• Passive password sync hook (pam_sm_chauthtok) and Arch system-local-login keyring hooks are intact."),
+        "Healthcheck-and-Diagnostics#pam_integration",
     ),
     "polkit_dropin": (
         _("Polkit TPM Sandbox Drop-in"),
-        _("Inspects the Polkit action policy file, checks that the systemd drop-in is not masked, verifies PrivateDevices=no, DeviceAllow=/dev/tpmrm0, and ReadWritePaths=-/var/lib/tpm-pin on disk, and queries live 'systemctl show' state.")
+        _("Inspects the Polkit action policy file, checks that the systemd drop-in is not masked, verifies PrivateDevices=no, DeviceAllow=/dev/tpmrm0, and ReadWritePaths=-/var/lib/tpm-pin on disk, and queries live 'systemctl show' state."),
+        "Healthcheck-and-Diagnostics#polkit_dropin",
     ),
     "data_dir_perms": (
         _("Credential Storage Directory"),
-        _("Verifies /var/lib/tpm-pin is a real directory owned by root without group/world write permissions.")
+        _("Verifies /var/lib/tpm-pin is a real directory owned by root without group/world write permissions."),
+        "Healthcheck-and-Diagnostics#data_dir_perms",
     ),
     "blob_integrity": (
         _("Sealed Blob & TPM Load"),
         _("Audits /var/lib/tpm-pin/<uid>/sealed.blob permissions (must be mode 0600, root-owned) and header validity.\n\n"
-          "• When run as administrator, executes a zero-DA-cost live Esys_Load against persistent SRK 0x81005450 (or transient SRK fallback) to prove the TPM can still load your sealed key.")
+          "• When run as administrator, executes a zero-DA-cost live Esys_Load against persistent SRK 0x81005450 (or transient SRK fallback) to prove the TPM can still load your sealed key."),
+        "Healthcheck-and-Diagnostics#blob_integrity",
     ),
     "enrollment_sync": (
         _("PIN Enrollment & Config Sync"),
         _("Checks that your enrolled PIN matches active system configuration:\n\n"
           "• Detects stale keyring passwords after a passwd change\n"
           "• Detects bind_pcr7 policy changes requiring PIN re-sealing\n"
-          "• Flags missing keyring secret if auto-unlock is enabled.")
+          "• Flags missing keyring secret if auto-unlock is enabled."),
+        "Healthcheck-and-Diagnostics#enrollment_sync",
     ),
     "secure_boot_pcr7": (
         _("UEFI Secure Boot & PCR 7"),
         _("Reads UEFI SecureBoot efivar state and verifies live SHA-256 PCR 7 measurements via /sys/class/tpm/tpm0/pcr-sha256/7.\n\n"
-          "• An all-zero PCR 7 with bind_pcr7=true indicates broken boot measurement.")
+          "• An all-zero PCR 7 with bind_pcr7=true indicates broken boot measurement."),
+        "Healthcheck-and-Diagnostics#secure_boot_pcr7",
     ),
     "tpm_hierarchy_auth": (
         _("TPM Hierarchy Authorization"),
         _("When run as admin, inspects firmware TPM Owner (ownerAuthSet) and Lockout (lockoutAuthSet) flags.\n\n"
-          "• Firmware Lockout auth is normal on some laptops and only needed for da-config/da-reset; Owner auth is only needed when sealing/rotating PINs.")
+          "• Firmware Lockout auth is normal on some laptops and only needed for da-config/da-reset; Owner auth is only needed when sealing/rotating PINs."),
+        "Healthcheck-and-Diagnostics#tpm_hierarchy_auth",
     ),
     "keyring_pam": (
         _("Desktop Keyring PAM Modules"),
-        _("Detects installed desktop keyring PAM modules (pam_gnome_keyring.so, pam_kwallet5.so, pam_kwallet6.so) when Auto-Unlock Desktop Keyring is enabled.")
+        _("Detects installed desktop keyring PAM modules (pam_gnome_keyring.so, pam_kwallet5.so, pam_kwallet6.so) when Auto-Unlock Desktop Keyring is enabled."),
+        "Healthcheck-and-Diagnostics#keyring_pam",
     ),
     "cosmic_applet": (
         _("COSMIC Panel Applet"),
-        _("Shown when COSMIC Desktop is detected. Reports whether tpm-pin-cosmic-applet is installed and whether you opted to pin it to your COSMIC Panel.")
+        _("Shown when COSMIC Desktop is detected. Reports whether tpm-pin-cosmic-applet is installed and whether you opted to pin it to your COSMIC Panel."),
+        "Healthcheck-and-Diagnostics#cosmic_applet",
     ),
 }
 
 
-def create_info_button(title, body, tooltip=None):
-    """Create a standard flat info icon button with an accessible scrollable popover."""
+def create_info_button(title, body, tooltip=None, wiki_path=None):
+    """Create a standard flat info icon button with an accessible scrollable popover and optional Wiki link."""
     btn = Gtk.MenuButton()
     btn.set_icon_name("dialog-information-symbolic")
     btn.add_css_class("flat")
@@ -581,10 +651,26 @@ def create_info_button(title, body, tooltip=None):
     scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     scroller.set_propagate_natural_height(True)
     scroller.set_propagate_natural_width(True)
-    scroller.set_max_content_height(340)
+    scroller.set_max_content_height(320)
     scroller.set_child(box)
 
-    pop.set_child(scroller)
+    if wiki_path is not None:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        outer.append(scroller)
+        outer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        url = wiki_url(wiki_path)
+        link_btn = Gtk.LinkButton.new_with_label(url, _("Read detailed guide on Wiki"))
+        link_btn.set_halign(Gtk.Align.START)
+        link_btn.set_margin_top(4)
+        link_btn.set_margin_bottom(4)
+        link_btn.set_margin_start(8)
+        link_btn.set_margin_end(8)
+        link_btn.set_tooltip_text(url)
+        outer.append(link_btn)
+        pop.set_child(outer)
+    else:
+        pop.set_child(scroller)
+
     btn.set_popover(pop)
     return btn
 
@@ -594,7 +680,8 @@ def attach_row_info(row, help_key, help_map=None):
     source = help_map if help_map is not None else HELP_TEXTS
     entry = source.get(help_key)
     if entry and hasattr(row, "add_suffix"):
-        row.add_suffix(create_info_button(entry[0], entry[1]))
+        wpath = entry[2] if len(entry) > 2 else None
+        row.add_suffix(create_info_button(entry[0], entry[1], wiki_path=wpath))
 
 
 def attach_group_info(group, help_key, help_map=None):
@@ -602,7 +689,34 @@ def attach_group_info(group, help_key, help_map=None):
     source = help_map if help_map is not None else HELP_TEXTS
     entry = source.get(help_key)
     if entry and hasattr(group, "set_header_suffix"):
-        group.set_header_suffix(create_info_button(entry[0], entry[1]))
+        wpath = entry[2] if len(entry) > 2 else None
+        group.set_header_suffix(create_info_button(entry[0], entry[1], wiki_path=wpath))
+
+
+def _make_action_button_row(buttons):
+    """Create a dedicated PreferencesRow holding a wrapping horizontal action bar."""
+    row = Adw.PreferencesRow()
+    if hasattr(row, "set_activatable"):
+        row.set_activatable(False)
+    if hasattr(row, "set_selectable"):
+        row.set_selectable(False)
+    if hasattr(Adw, "WrapBox"):
+        bar = Adw.WrapBox()
+        bar.set_child_spacing(8)
+        bar.set_line_spacing(8)
+        bar.set_align(1.0)
+        bar.set_halign(Gtk.Align.FILL)
+    else:
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.set_halign(Gtk.Align.END)
+    bar.set_margin_top(10)
+    bar.set_margin_bottom(10)
+    bar.set_margin_start(12)
+    bar.set_margin_end(12)
+    for btn in buttons:
+        bar.append(btn)
+    row.set_child(bar)
+    return row
 
 
 class TpmPinSettingsApp(Adw.Application):
@@ -614,6 +728,7 @@ class TpmPinSettingsApp(Adw.Application):
         Adw.Application.do_startup(self)
         self.set_accels_for_action("win.refresh", ["<Control>r", "F5"])
         self.set_accels_for_action("win.diagnostics", ["<Control>d"])
+        self.set_accels_for_action("win.wiki", ["F1"])
 
     def do_activate(self):
         win = self.props.active_window
@@ -668,6 +783,10 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         act_diag = Gio.SimpleAction.new("diagnostics", None)
         act_diag.connect("activate", lambda *_: self.open_diagnostics_tab(force_run=True))
         self.add_action(act_diag)
+
+        act_wiki = Gio.SimpleAction.new("wiki", None)
+        act_wiki.connect("activate", lambda *_: open_uri(self, wiki_url()))
+        self.add_action(act_wiki)
 
         act_about = Gio.SimpleAction.new("about", None)
         act_about.connect("activate", lambda *_: self.on_about_clicked())
@@ -819,6 +938,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         menu.append(_("Run Diagnostics"), "win.diagnostics")
+        menu.append(_("Documentation (Wiki)"), "win.wiki")
         menu.append(_("About Secure PIN Settings"), "win.about")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
@@ -886,31 +1006,31 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.row_enroll.set_title(_("PIN Status"))
         self.row_enroll.set_subtitle(_("Not enrolled"))
         self.row_enroll.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
+        attach_row_info(self.row_enroll, "row_enroll")
 
         self.btn_test = Gtk.Button(label=_("Test PIN"))
         self.btn_test.set_valign(Gtk.Align.CENTER)
         self.btn_test.connect("clicked", self.on_test_pin_clicked)
-        self.row_enroll.add_suffix(self.btn_test)
 
         self.btn_sync_keyring = Gtk.Button(label=_("Sync Keyring"))
         self.btn_sync_keyring.set_valign(Gtk.Align.CENTER)
         self.btn_sync_keyring.connect("clicked", self.on_sync_keyring_clicked)
-        self.row_enroll.add_suffix(self.btn_sync_keyring)
 
         self.btn_enroll = Gtk.Button(label=_("Set Up PIN"))
         self.btn_enroll.add_css_class("suggested-action")
         self.btn_enroll.set_valign(Gtk.Align.CENTER)
         self.btn_enroll.connect("clicked", self.on_setup_pin_clicked)
-        self.row_enroll.add_suffix(self.btn_enroll)
 
         self.btn_remove = Gtk.Button(label=_("Remove PIN"))
         self.btn_remove.add_css_class("destructive-action")
         self.btn_remove.set_valign(Gtk.Align.CENTER)
         self.btn_remove.connect("clicked", self.on_remove_pin_clicked)
-        self.row_enroll.add_suffix(self.btn_remove)
-        attach_row_info(self.row_enroll, "row_enroll")
 
         grp_status.add(self.row_enroll)
+        self.row_enroll_actions = _make_action_button_row(
+            [self.btn_test, self.btn_sync_keyring, self.btn_enroll, self.btn_remove]
+        )
+        grp_status.add(self.row_enroll_actions)
         page1.add(grp_status)
 
         grp_scopes = Adw.PreferencesGroup()
@@ -1127,27 +1247,28 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.row_diag_summary.set_title(_("Diagnostics Ready"))
         self.row_diag_summary.set_subtitle(_("Click Run Diagnostics to inspect your configuration."))
         self.row_diag_summary.add_prefix(Gtk.Image.new_from_icon_name("utilities-system-monitor-symbolic"))
+        attach_row_info(self.row_diag_summary, "grp_diag_ctrl")
 
         self.btn_diag_run = Gtk.Button(label=_("Run Diagnostics"))
         self.btn_diag_run.add_css_class("suggested-action")
         self.btn_diag_run.set_valign(Gtk.Align.CENTER)
         self.btn_diag_run.connect("clicked", lambda *_: self.run_diagnostics(as_root=False))
-        self.row_diag_summary.add_suffix(self.btn_diag_run)
 
         self.btn_diag_root = Gtk.Button(label=_("Run as Admin"))
         self.btn_diag_root.set_valign(Gtk.Align.CENTER)
         self.btn_diag_root.connect("clicked", lambda *_: self.run_diagnostics(as_root=True))
-        self.row_diag_summary.add_suffix(self.btn_diag_root)
 
         self.btn_diag_copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
         self.btn_diag_copy.set_tooltip_text(_("Copy Diagnostic Report"))
         self.btn_diag_copy.set_valign(Gtk.Align.CENTER)
         self.btn_diag_copy.set_sensitive(False)
         self.btn_diag_copy.connect("clicked", self.on_copy_diag_clicked)
-        self.row_diag_summary.add_suffix(self.btn_diag_copy)
-        attach_row_info(self.row_diag_summary, "grp_diag_ctrl")
 
         grp_diag_ctrl.add(self.row_diag_summary)
+        self.row_diag_actions = _make_action_button_row(
+            [self.btn_diag_run, self.btn_diag_root, self.btn_diag_copy]
+        )
+        grp_diag_ctrl.add(self.row_diag_actions)
         page3.add(grp_diag_ctrl)
 
         self.grp_diag_results = Adw.PreferencesGroup()
@@ -1882,10 +2003,12 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 version=APP_VERSION,
                 developer_name="Secure PIN Team",
                 license_type=Gtk.License.GPL_3_0,
-                website="https://github.com/steacep/secure-pin-for-linux",
-                issue_url="https://github.com/steacep/secure-pin-for-linux/issues",
+                website=REPO_URL,
+                issue_url=f"{REPO_URL}/issues",
                 comments=_("Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux."),
             )
+            if hasattr(dlg, "set_support_url"):
+                dlg.set_support_url(WIKI_BASE_URL)
             dlg.present(self)
         else:
             win = Adw.AboutWindow(
@@ -1895,10 +2018,12 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 version=APP_VERSION,
                 developer_name="Secure PIN Team",
                 license_type=Gtk.License.GPL_3_0,
-                website="https://github.com/steacep/secure-pin-for-linux",
-                issue_url="https://github.com/steacep/secure-pin-for-linux/issues",
+                website=REPO_URL,
+                issue_url=f"{REPO_URL}/issues",
                 comments=_("Hardware-backed Windows Hello–style TPM 2.0 PIN authentication for Linux."),
             )
+            if hasattr(win, "set_support_url"):
+                win.set_support_url(WIKI_BASE_URL)
             win.present()
 
     def _show_alert(self, title, msg):

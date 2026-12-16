@@ -30,7 +30,22 @@ python3 - <<'PY'
 import importlib.machinery
 import importlib.util
 import os
+import re
 import tempfile
+
+def _slugify_github_heading(text):
+    return re.sub(r'[^a-z0-9 _-]', '', text.strip().lower()).replace(' ', '-')
+
+def _validate_wiki_target(key, wiki_path):
+    assert isinstance(wiki_path, str) and wiki_path.strip(), f"Missing wiki_path for {key}"
+    page, _, anchor = wiki_path.partition("#")
+    md_path = os.path.join("docs", "wiki", f"{page}.md")
+    assert os.path.isfile(md_path), f"Missing wiki page {md_path} referenced by {key}"
+    if anchor:
+        with open(md_path, "r", encoding="utf-8") as fh:
+            headings = re.findall(r'^#{1,6}\s+(.+)$', fh.read(), re.MULTILINE)
+        slugs = {_slugify_github_heading(h) for h in headings}
+        assert anchor in slugs, f"Anchor '#{anchor}' (from {key}) not found in {md_path}; found {sorted(slugs)}"
 
 loader = importlib.machinery.SourceFileLoader("tpm_pin_settings_mod", "gui/tpm-pin-settings")
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -50,10 +65,11 @@ expected_help_keys = {
 missing_help = expected_help_keys - set(mod.HELP_TEXTS.keys())
 assert not missing_help, f"Missing HELP_TEXTS keys: {missing_help}"
 for key, val in mod.HELP_TEXTS.items():
-    assert isinstance(val, tuple) and len(val) == 2, f"Bad HELP_TEXTS[{key}]"
-    title, body = val
+    assert isinstance(val, tuple) and len(val) == 3, f"Bad HELP_TEXTS[{key}]"
+    title, body, wiki_path = val
     assert isinstance(title, str) and len(title.strip()) >= 3, f"Short title for {key}"
     assert isinstance(body, str) and len(body.strip()) >= 40, f"Short body for {key}"
+    _validate_wiki_target(key, wiki_path)
 
 expected_diag_keys = {
     "tpm_device", "tpm_device_perms", "tpm_da_lockout", "config_integrity",
@@ -64,10 +80,11 @@ expected_diag_keys = {
 missing_diag = expected_diag_keys - set(mod.DIAG_HELP_TEXTS.keys())
 assert not missing_diag, f"Missing DIAG_HELP_TEXTS keys: {missing_diag}"
 for key, val in mod.DIAG_HELP_TEXTS.items():
-    assert isinstance(val, tuple) and len(val) == 2, f"Bad DIAG_HELP_TEXTS[{key}]"
-    title, body = val
+    assert isinstance(val, tuple) and len(val) == 3, f"Bad DIAG_HELP_TEXTS[{key}]"
+    title, body, wiki_path = val
     assert isinstance(title, str) and len(title.strip()) >= 3, f"Short diag title for {key}"
     assert isinstance(body, str) and len(body.strip()) >= 40, f"Short diag body for {key}"
+    _validate_wiki_target(key, wiki_path)
 
 if mod.Gtk.init_check():
     for widget in (
@@ -79,6 +96,7 @@ if mod.Gtk.init_check():
         mod.attach_row_info(widget, "row_tpm")
     grp = mod.Adw.PreferencesGroup()
     mod.attach_group_info(grp, "grp_status")
+    mod._make_action_button_row([mod.Gtk.Button(label="Test")])
 
 with tempfile.TemporaryDirectory() as tmp:
     sys_dir = os.path.join(tmp, "sys")
@@ -137,10 +155,11 @@ echo "Python syntax check: PASSED"
 echo ""
 echo "=== Checking Shell Completions & Manpages ==="
 bash -n packaging/completions/tpm-pin-ctl.bash
+bash -n scripts/publish-wiki.sh
 if command -v man >/dev/null 2>&1; then
     for mpage in docs/man/tpm-pin-ctl.1 docs/man/tpm-pin-settings.1 docs/man/pam_tpm_pin.8; do
-        warn_out="$(LC_ALL=C man --warnings -l "$mpage" 2>&1 >/dev/null || true)"
-        LC_ALL=C man --warnings -l "$mpage" >/dev/null 2>&1
+        warn_out="$(LC_ALL=C.UTF-8 MANWIDTH=100 man --warnings -l "$mpage" 2>&1 >/dev/null || true)"
+        LC_ALL=C.UTF-8 MANWIDTH=100 man --warnings -l "$mpage" >/dev/null 2>&1
         if [ -n "$warn_out" ]; then
             echo "Manpage warnings in $mpage:" >&2
             echo "$warn_out" >&2

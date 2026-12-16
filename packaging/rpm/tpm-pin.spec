@@ -1,5 +1,5 @@
 Name:           tpm-pin
-Version:        1.0.12
+Version:        1.0.13
 Release:        1%{?dist}
 Summary:        Windows Hello-style TPM 2.0 PIN authentication for Linux
 
@@ -102,6 +102,12 @@ fi
 %dir %attr(0755,root,root) %{_sysconfdir}/tpm-pin
 
 %changelog
+* Wed Dec 16 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.13-1
+- Add 15-point live healthcheck in tpm-pin-ctl doctor (--strict, remediation hints, live SRK/Esys_Load blob probe, sysfs PCR 7, PAM audit, live dlopen/dlsym, and live systemctl show Polkit check)
+- Add opt-in native Rust/libcosmic COSMIC Panel applet (tpm-pin-cosmic-applet) and Settings toggle
+- Expand tpm-pin-ctl(1) manual, add tpm-pin-settings(1) manpage, and add docs/wiki GitHub Wiki documentation suite
+- Add GTK4 info icon popovers with direct GitHub Wiki links and wrapping action button bars in tpm-pin-settings
+
 * Wed Dec 16 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.12-1
 - Add ReadWritePaths=-/var/lib/tpm-pin to Polkit systemd drop-in and reload systemd in Arch/RPM scriptlets
 - Add leaky-bucket mtime decay and flock() serialization to per-user lockout tracking

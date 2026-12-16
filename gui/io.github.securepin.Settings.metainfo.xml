@@ -22,8 +22,9 @@
     </ul>
   </description>
   <launchable type="desktop-id">io.github.securepin.Settings.desktop</launchable>
-  <url type="homepage">https://github.com/steacep/secure-pin-for-linux</url>
-  <url type="bugtracker">https://github.com/steacep/secure-pin-for-linux/issues</url>
+  <url type="homepage">https://github.com/SteaceP/secure-pin-for-linux</url>
+  <url type="bugtracker">https://github.com/SteaceP/secure-pin-for-linux/issues</url>
+  <url type="help">https://github.com/SteaceP/secure-pin-for-linux/wiki</url>
   <developer id="io.github.securepin">
     <name>Secure PIN Team</name>
   </developer>
@@ -34,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.13" date="2026-12-16">
+      <description>
+        <p>Release 1.0.13: Hardened live healthchecks, opt-in COSMIC Panel applet, expanded CLI manpages, and Wiki integration — upgrades tpm-pin-ctl doctor to a 15-point live check (--strict, remediation hints, persistent SRK / Esys_Load blob verification, sysfs PCR 7 measurement, PAM rule/jump audit, live dlopen/dlsym, and live systemd Polkit check), adds an opt-in native Rust/libcosmic COSMIC Panel applet and toggle in Settings, adds detailed info icon popovers with direct GitHub Wiki links and wrapping action button bars, and expands CLI/GUI man pages.</p>
+      </description>
+    </release>
     <release version="1.0.12" date="2026-12-16">
       <description>
         <p>Release 1.0.12: Security hardening and reliability fixes — adds ReadWritePaths=-/var/lib/tpm-pin to the Polkit systemd drop-in and runs systemctl daemon-reload in Arch/RPM scriptlets, adds leaky-bucket mtime cooldown decay and flock() serialization for per-user lockout tracking, restricts keyring unsealing to login/lockscreen PAM services and stops writing PINs into PAM_AUTHTOK, switches Settings GUI hierarchy passwords to --owner-auth-stdin/--lockout-auth-stdin, enforces O_NOFOLLOW and root-ownership checks on config loading, hardens dumpability/core dumps/umask/lstat/SRK symmetric validation, and enables Full RELRO, BIND_NOW, and non-executable stack linker flags.</p>

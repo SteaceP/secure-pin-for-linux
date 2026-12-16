@@ -8,6 +8,9 @@ A Windows Hello–style, hardware-backed PIN authentication system for Linux usi
 
 It integrates with **PAM** (login screen, lock screen, `sudo`, and Polkit), automatically unseals and unlocks the desktop **GNOME Keyring / KWallet**, enforces TPM **Dictionary Attack (anti-hammering) lockout**, supports **Secure Boot (PCR 7)** integrity binding, and includes a native **GTK4 / Libadwaita Settings Application**.
 
+> [!TIP]
+> **Full Documentation**: Browse the **[GitHub Wiki](https://github.com/SteaceP/secure-pin-for-linux/wiki)** (mirrored in [`docs/wiki/`](docs/wiki/Home.md)) for architecture details, settings explanations, the 15-point healthcheck reference, COSMIC Panel applet setup, and troubleshooting.
+
 ---
 
 ## Features
