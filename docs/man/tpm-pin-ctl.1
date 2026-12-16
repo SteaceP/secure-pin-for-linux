@@ -50,12 +50,15 @@ List enrolled users, UIDs, PCR 7 binding, and keyring auto-unlock flags.
 When invoked as root, lists all enrolled users on the system; otherwise reports
 only the calling user.
 .TP
-.B doctor [\-\-json] [\-\-user \fIusername\fP]
-Run diagnostic health checks covering TPM device status, DA lockout state,
-setuid helper permissions, PAM module installation and activation, Polkit
-systemd drop-in status, data directory permissions, config-vs-blob drift,
-and keyring PAM module detection. Exits 0 if no failures are detected, or 1 if
-any check fails.
+.B doctor [\-\-json] [\-\-strict] [\-\-user \fIusername\fP]
+Run deep diagnostic health checks covering TPM device status and permissions,
+per-user and hardware DA lockout state, config integrity, setuid helper
+permissions, PAM module live \fBdlopen\fP(3) and symbol checks, PAM stack
+ordering and jump offsets, Polkit policy and live systemd sandbox state,
+credential directory and sealed blob TPM load integrity, Secure Boot PCR 7,
+keyring PAM modules, and optional COSMIC Panel applet status. Exits \fB0\fP if
+no failures are detected (or \fB1\fP on any warning when \fB\-\-strict\fP is
+passed), or \fB1\fP if any check fails.
 .TP
 .B pam <enable|disable [\-\-uninstall]|status>
 Enable, disable, or inspect system PAM integration across supported Linux

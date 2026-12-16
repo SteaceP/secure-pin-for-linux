@@ -91,6 +91,34 @@ typedef struct __attribute__((packed)) {
     uint8_t  tag[TPM_PIN_TAG_LEN];
 } tpm_sealed_header_t;
 
+typedef struct {
+    bool     dir_ok;
+    bool     blob_exists;
+    bool     blob_perms_ok;
+    bool     blob_format_ok;
+    bool     meta_exists;
+    bool     meta_perms_ok;
+    bool     meta_format_ok;
+    bool     tpm_load_checked;
+    bool     tpm_load_ok;
+    bool     srk_persistent;
+    uint32_t tpm_load_rc;
+    char     detail[256];
+} tpm_pin_blob_audit_t;
+
+typedef struct {
+    bool active;
+    bool found_in_auth;
+    bool before_pam_unix;
+    bool has_open_err_ignore;
+    bool jump_offset_ok;
+    bool has_password_hook;
+    bool keyring_hook_checked;
+    bool keyring_hook_ok;
+    char auth_file[256];
+    char detail[256];
+} pam_audit_result_t;
+
 typedef enum {
     DISTRO_UNKNOWN = 0,
     DISTRO_DEBIAN_UBUNTU,
@@ -140,6 +168,13 @@ void    tpm_engine_detect_sysfs_hardware(const char *mfg, const char *vendor_str
 int     tpm_engine_detect_secure_boot(void);
 int     tpm_engine_detect_secure_boot_from_file(const char *efivar_path);
 bool    tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated);
+bool    tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_populated,
+                                               char *hex_prefix_out, size_t prefix_sz);
+bool    tpm_engine_is_pcr7_populated_sysfs(bool *out_populated, char *hex_prefix_out, size_t prefix_sz);
+TSS2_RC tpm_engine_probe_persistent_srk(ESYS_CONTEXT *ctx, bool *out_present, bool *out_valid);
+TSS2_RC tpm_engine_probe_load_blob(ESYS_CONTEXT *ctx,
+                                   const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
+                                   bool *out_srk_persistent);
 TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
                            const uint8_t *auth, size_t auth_len,
                            bool bind_pcr7,
@@ -174,6 +209,7 @@ size_t tpm_pin_list_enrolled_users(const tpm_pin_config_t *cfg, uid_t *uids_out,
 uint32_t tpm_pin_get_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg);
 bool     tpm_pin_reset_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_status_t *status);
+bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blob_audit_t *out);
 
 /* Local System Password Verification (used by CLI enrollment, not PAM module) */
 int  tpm_pin_verify_shadow_hash(const char *password, const char *shadow_hash);
@@ -211,6 +247,8 @@ bool           pam_manager_apply_fedora_file(const char *filepath);
 bool           pam_manager_remove_from_file(const char *filepath);
 bool           pam_manager_configure_arch_keyring_file(const char *filepath, bool enable);
 bool           pam_manager_configure_password_hook(const char *filepath, bool enable);
+bool           pam_manager_audit_file(const char *filepath, bool check_password_hook, pam_audit_result_t *out);
+bool           pam_manager_audit(const tpm_pin_config_t *cfg, pam_audit_result_t *out);
 
 #ifdef __cplusplus
 }

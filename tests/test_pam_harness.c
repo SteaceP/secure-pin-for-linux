@@ -1423,6 +1423,142 @@ static bool test_tpm_stale_and_sync_keyring(void) {
     return true;
 }
 
+static bool test_pam_audit_and_pcr7_sysfs(void) {
+    char pam_path[256];
+    char pcr_path[256];
+    int pid = (int)getpid();
+    snprintf(pam_path, sizeof(pam_path), "/tmp/test_pam_audit_%d", pid);
+    snprintf(pcr_path, sizeof(pcr_path), "/tmp/test_pcr7_%d", pid);
+
+    /* 1. Valid Arch pambase stack */
+    const char *valid_arch =
+        "#%PAM-1.0\n"
+        "auth       required                    pam_faillock.so      preauth\n"
+        "auth\t[success=3 authinfo_unavail=ignore open_err=ignore default=ignore]\tpam_tpm_pin.so\n"
+        "-auth      [success=2 default=ignore]  pam_systemd_home.so\n"
+        "auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok\n"
+        "auth       [default=die]               pam_faillock.so      authfail\n"
+        "auth       optional                    pam_permit.so\n"
+        "password   required                    pam_unix.so\n"
+        "-password\toptional\tpam_tpm_pin.so\n";
+    if (!write_whole_file(pam_path, valid_arch)) return false;
+
+    pam_audit_result_t res;
+    if (!pam_manager_audit_file(pam_path, true, &res) ||
+        !res.active || !res.before_pam_unix || !res.has_open_err_ignore ||
+        !res.jump_offset_ok || !res.has_password_hook) {
+        unlink(pam_path);
+        return false;
+    }
+
+    /* 2. Broken jump offset (success=1 instead of 3) must fail audit */
+    const char *bad_jump_arch =
+        "#%PAM-1.0\n"
+        "auth\t[success=1 authinfo_unavail=ignore open_err=ignore default=ignore]\tpam_tpm_pin.so\n"
+        "-auth      [success=2 default=ignore]  pam_systemd_home.so\n"
+        "auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok\n"
+        "auth       [default=die]               pam_faillock.so      authfail\n"
+        "auth       optional                    pam_permit.so\n"
+        "-password\toptional\tpam_tpm_pin.so\n";
+    if (!write_whole_file(pam_path, bad_jump_arch)) { unlink(pam_path); return false; }
+    if (!pam_manager_audit_file(pam_path, true, &res) || res.jump_offset_ok) {
+        unlink(pam_path);
+        return false;
+    }
+
+    /* 3. Missing open_err=ignore must fail audit */
+    const char *missing_open_err =
+        "#%PAM-1.0\n"
+        "auth\t[success=done default=ignore]\tpam_tpm_pin.so\n"
+        "auth\tsufficient\tpam_unix.so\n"
+        "auth\trequired\tpam_deny.so\n"
+        "-password\toptional\tpam_tpm_pin.so\n";
+    if (!write_whole_file(pam_path, missing_open_err)) { unlink(pam_path); return false; }
+    if (!pam_manager_audit_file(pam_path, true, &res) || res.has_open_err_ignore || !res.jump_offset_ok) {
+        unlink(pam_path);
+        return false;
+    }
+
+    /* 4. pam_tpm_pin.so placed AFTER pam_unix.so must fail ordering check */
+    const char *after_unix =
+        "#%PAM-1.0\n"
+        "auth\tsufficient\tpam_unix.so\n"
+        "auth\t[success=done authinfo_unavail=ignore open_err=ignore default=ignore]\tpam_tpm_pin.so\n"
+        "auth\trequired\tpam_deny.so\n";
+    if (!write_whole_file(pam_path, after_unix)) { unlink(pam_path); return false; }
+    if (!pam_manager_audit_file(pam_path, true, &res) || res.before_pam_unix || res.has_password_hook) {
+        unlink(pam_path);
+        return false;
+    }
+    unlink(pam_path);
+
+    /* 5. Sysfs SHA-256 PCR 7 parser */
+    if (!write_whole_file(pcr_path, "0000000000000000000000000000000000000000000000000000000000000000\n")) {
+        return false;
+    }
+    bool pop = true;
+    char prefix[16] = {0};
+    if (!tpm_engine_is_pcr7_populated_from_file(pcr_path, &pop, prefix, sizeof(prefix)) || pop) {
+        unlink(pcr_path);
+        return false;
+    }
+    if (!write_whole_file(pcr_path, "f4c3545b974d64029565ebe0af24f4c983d6e5ccd27b89a78a21e8a0b85b754e\n")) {
+        unlink(pcr_path);
+        return false;
+    }
+    if (!tpm_engine_is_pcr7_populated_from_file(pcr_path, &pop, prefix, sizeof(prefix)) ||
+        !pop || strcmp(prefix, "F4C3545B974D") != 0) {
+        unlink(pcr_path);
+        return false;
+    }
+    unlink(pcr_path);
+    return true;
+}
+
+static bool test_tpm_blob_audit(void) {
+    tpm_pin_config_t cfg;
+    tpm_pin_config_defaults(&cfg);
+
+    const char *tcti_env = getenv("TCTI");
+    if (tcti_env) {
+        snprintf(cfg.tcti_name, sizeof(cfg.tcti_name), "%s", tcti_env);
+    }
+    snprintf(cfg.data_dir, sizeof(cfg.data_dir), "/tmp/test_tpm_audit_%d", (int)getpid());
+
+    uid_t uid = 9994;
+    tpm_pin_remove_user(uid, &cfg);
+    if (!tpm_pin_enroll_user(uid, "629481", "AuditPass!", &cfg)) {
+        if (tcti_env || access("/dev/tpmrm0", R_OK | W_OK) == 0) {
+            return false;
+        }
+        return true;
+    }
+
+    tpm_pin_blob_audit_t audit;
+    if (!tpm_pin_audit_user_blob(uid, &cfg, &audit) ||
+        !audit.dir_ok || !audit.blob_perms_ok || !audit.blob_format_ok ||
+        !audit.tpm_load_checked || !audit.tpm_load_ok) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* World-readable sealed.blob must fail permission audit */
+    char blob_path[512];
+    snprintf(blob_path, sizeof(blob_path), "%s/%u/sealed.blob", cfg.data_dir, (unsigned int)uid);
+    if (chmod(blob_path, 0644) != 0 || tpm_pin_audit_user_blob(uid, &cfg, &audit) || audit.blob_perms_ok) {
+        chmod(blob_path, 0600);
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    chmod(blob_path, 0600);
+
+    tpm_pin_remove_user(uid, &cfg);
+    rmdir(cfg.data_dir);
+    return true;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1442,6 +1578,8 @@ int main(int argc, char **argv) {
     RUN_TEST("TPM 2.0 PIN Rotation & Enrolled User Listing", test_tpm_change_pin_and_list);
     RUN_TEST("TPM 2.0 Stale Keyring Tracking & Sync", test_tpm_stale_and_sync_keyring);
     RUN_TEST("TPM 2.0 PCR 7 Binding & Authentication", test_tpm_enroll_and_verify_pcr7);
+    RUN_TEST("PAM Stack Audit & Sysfs PCR 7 Verification", test_pam_audit_and_pcr7_sysfs);
+    RUN_TEST("TPM 2.0 Sealed Blob & Live Load Audit", test_tpm_blob_audit);
 
     printf("\nTest Summary: %d / %d tests passed.\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;

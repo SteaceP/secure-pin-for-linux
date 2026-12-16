@@ -43,8 +43,11 @@ _tpm_pin_ctl() {
     fi
 
     case "$words[2]" in
-        status|doctor)
+        status)
             _arguments '--json[Output JSON]' '--user[Target username]:username:_users'
+            ;;
+        doctor)
+            _arguments '--json[Output JSON]' '--strict[Fail on warnings as well as errors]' '--user[Target username]:username:_users'
             ;;
         enroll|change-pin|sync-keyring)
             _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:' '--password[Login password]:password:' '--owner-auth[TPM Owner hierarchy password]:password:' '--owner-auth-stdin[Read TPM Owner hierarchy password from stdin]'

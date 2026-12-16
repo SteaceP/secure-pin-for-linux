@@ -6,6 +6,7 @@ Matches GNOME Control Center design patterns.
 
 import sys
 import os
+import re
 import json
 import locale
 import gettext
@@ -22,6 +23,8 @@ from gi.repository import Gtk, Adw, Gdk, Gio, GLib, GObject
 
 APP_ID = "io.github.securepin.Settings"
 APP_VERSION = "1.0.12"
+COSMIC_APPLET_ID = "io.github.securepin.CosmicApplet"
+COSMIC_DESKTOP_ID = f"{COSMIC_APPLET_ID}.desktop"
 
 try:
     locale.setlocale(locale.LC_ALL, "")
@@ -104,9 +107,175 @@ def _format_duration(seconds):
     return _("%d s") % secs
 
 
+def is_cosmic_desktop():
+    xdg = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    if "cosmic" in xdg.lower():
+        return True
+    panel_dir = os.path.expanduser("~/.config/cosmic/com.system76.CosmicPanel.Panel")
+    if os.path.isdir(panel_dir):
+        return True
+    return os.path.isfile("/usr/bin/cosmic-panel")
+
+
+def is_cosmic_applet_installed():
+    bins = ("/usr/bin/tpm-pin-cosmic-applet", "/usr/local/bin/tpm-pin-cosmic-applet")
+    desks = (
+        f"/usr/share/applications/{COSMIC_DESKTOP_ID}",
+        f"/usr/local/share/applications/{COSMIC_DESKTOP_ID}",
+    )
+    return any(os.path.isfile(b) and os.access(b, os.X_OK) for b in bins) and any(
+        os.path.isfile(d) for d in desks
+    )
+
+
+def _cosmic_user_root(config_root=None):
+    return config_root or os.path.expanduser("~/.config/cosmic")
+
+
+def _cosmic_system_root(system_root=None):
+    return system_root or "/usr/share/cosmic"
+
+
+def _extract_quoted_items(block):
+    return re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', block)
+
+
+def parse_cosmic_plugins_wings(text):
+    """Parse COSMIC panel RON `Some(([...], [...]))` into (left_list, right_list)."""
+    stripped = (text or "").strip()
+    if not stripped or stripped == "None":
+        return [], []
+    m = re.match(r'^Some\s*\(\s*\(\s*\[(.*?)\]\s*,\s*\[(.*?)\]\s*,?\s*\)\s*,?\s*\)$', stripped, re.DOTALL)
+    if not m:
+        raise ValueError("Unrecognized COSMIC plugins_wings RON format")
+    return _extract_quoted_items(m.group(1)), _extract_quoted_items(m.group(2))
+
+
+def format_cosmic_plugins_wings(left, right):
+    """Format (left_list, right_list) back into canonical COSMIC RON `Some(([...], [...]))`."""
+    def fmt_list(items):
+        if not items:
+            return "[]"
+        inner = "\n".join(f'    "{item}",' for item in items)
+        return f"[\n{inner}\n]"
+
+    return f"Some(({fmt_list(left)}, {fmt_list(right)}))\n"
+
+
+def _parse_cosmic_plugins_center(text):
+    stripped = (text or "").strip()
+    if not stripped or stripped == "None":
+        return []
+    m = re.match(r'^Some\s*\(\s*\[(.*?)\]\s*,?\s*\)$', stripped, re.DOTALL)
+    if not m:
+        return None
+    return _extract_quoted_items(m.group(1))
+
+
+def _format_cosmic_plugins_center(items):
+    if not items:
+        return "Some([])\n"
+    inner = "\n".join(f'    "{item}",' for item in items)
+    return f"Some([\n{inner}\n])\n"
+
+
+def _atomic_write_text(path, content):
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tpm_pin_tmp.{os.getpid()}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def is_cosmic_panel_applet_enabled(config_root=None):
+    user_root = _cosmic_user_root(config_root)
+    rel_paths = (
+        "com.system76.CosmicPanel.Panel/v1/plugins_wings",
+        "com.system76.CosmicPanel.Panel/v1/plugins_center",
+        "com.system76.CosmicPanel.Dock/v1/plugins_wings",
+        "com.system76.CosmicPanel.Dock/v1/plugins_center",
+    )
+    for rel in rel_paths:
+        p = os.path.join(user_root, rel)
+        if not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                if f'"{COSMIC_APPLET_ID}"' in fh.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def toggle_cosmic_panel_applet(enable, config_root=None, system_root=None):
+    """Enable or disable the Secure PIN applet in user's COSMIC Panel config."""
+    user_root = _cosmic_user_root(config_root)
+    sys_root = _cosmic_system_root(system_root)
+    panel_wings_rel = "com.system76.CosmicPanel.Panel/v1/plugins_wings"
+    panel_wings_user = os.path.join(user_root, panel_wings_rel)
+    panel_wings_sys = os.path.join(sys_root, panel_wings_rel)
+
+    if enable:
+        raw = None
+        for candidate in (panel_wings_user, panel_wings_sys):
+            if os.path.isfile(candidate):
+                with open(candidate, "r", encoding="utf-8") as fh:
+                    raw = fh.read()
+                break
+        if raw is None:
+            left, right = [], []
+        else:
+            left, right = parse_cosmic_plugins_wings(raw)
+
+        if COSMIC_APPLET_ID not in left and COSMIC_APPLET_ID not in right:
+            power_id = "com.system76.CosmicAppletPower"
+            if power_id in right:
+                right.insert(right.index(power_id), COSMIC_APPLET_ID)
+            else:
+                right.append(COSMIC_APPLET_ID)
+            _atomic_write_text(panel_wings_user, format_cosmic_plugins_wings(left, right))
+        elif not os.path.isfile(panel_wings_user):
+            _atomic_write_text(panel_wings_user, format_cosmic_plugins_wings(left, right))
+        return True
+
+    for panel_name in ("com.system76.CosmicPanel.Panel", "com.system76.CosmicPanel.Dock"):
+        wings_path = os.path.join(user_root, panel_name, "v1", "plugins_wings")
+        if os.path.isfile(wings_path):
+            with open(wings_path, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+            if f'"{COSMIC_APPLET_ID}"' in raw:
+                left, right = parse_cosmic_plugins_wings(raw)
+                left = [x for x in left if x != COSMIC_APPLET_ID]
+                right = [x for x in right if x != COSMIC_APPLET_ID]
+                _atomic_write_text(wings_path, format_cosmic_plugins_wings(left, right))
+
+        center_path = os.path.join(user_root, panel_name, "v1", "plugins_center")
+        if os.path.isfile(center_path):
+            with open(center_path, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+            if f'"{COSMIC_APPLET_ID}"' in raw:
+                items = _parse_cosmic_plugins_center(raw)
+                if items is not None:
+                    items = [x for x in items if x != COSMIC_APPLET_ID]
+                    _atomic_write_text(center_path, _format_cosmic_plugins_center(items))
+    return False
+
+
 class TpmPinSettingsApp(Adw.Application):
     def __init__(self):
-        app_flags = getattr(Gio.ApplicationFlags, "DEFAULT_FLAGS", Gio.ApplicationFlags.FLAGS_NONE)
+        app_flags = getattr(Gio.ApplicationFlags, "HANDLES_COMMAND_LINE", Gio.ApplicationFlags.FLAGS_NONE)
         super().__init__(application_id=APP_ID, flags=app_flags)
 
     def do_startup(self):
@@ -119,6 +288,21 @@ class TpmPinSettingsApp(Adw.Application):
         if not win:
             win = TpmPinMainWindow(application=self)
         win.present()
+
+    def do_command_line(self, command_line):
+        args = command_line.get_arguments()[1:]
+        self.activate()
+        win = self.props.active_window
+        if win:
+            if "--diagnostics" in args:
+                win.open_diagnostics_tab(force_run=True)
+            elif "--verify" in args and win.state.get("is_enrolled", False):
+                GLib.idle_add(lambda: (VerifyPinDialog(win).present(), False)[1])
+            elif "--sync-keyring" in args and win.state.get("is_enrolled", False):
+                GLib.idle_add(lambda: (SyncKeyringDialog(win).present(), False)[1])
+            elif "--setup" in args:
+                GLib.idle_add(lambda: (win.on_setup_pin_clicked(None), False)[1])
+        return 0
 
 
 class TpmPinMainWindow(Adw.ApplicationWindow):
@@ -445,6 +629,20 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         grp_pam.add(self.sw_pam)
 
         page1.add(grp_pam)
+
+        self.sw_cosmic_applet = None
+        if is_cosmic_desktop():
+            grp_cosmic = Adw.PreferencesGroup()
+            grp_cosmic.set_title(_("COSMIC Desktop"))
+            grp_cosmic.set_description(_("Keep a live TPM PIN & health indicator applet in the COSMIC top panel."))
+
+            self.sw_cosmic_applet = Adw.SwitchRow()
+            self.sw_cosmic_applet.set_use_markup(False)
+            self.sw_cosmic_applet.set_title(_("Show Applet in COSMIC Panel"))
+            self.sw_cosmic_applet.set_subtitle(_("Displays PIN status, live healthcheck warnings, and quick actions"))
+            self.sw_cosmic_applet.connect("notify::active", self.on_cosmic_applet_toggle)
+            grp_cosmic.add(self.sw_cosmic_applet)
+            page1.add(grp_cosmic)
 
         self.grp_users = Adw.PreferencesGroup()
         self.grp_users.set_title(_("Enrolled Users"))
@@ -780,6 +978,19 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self.sw_keyring.set_active(bool(self.state.get("enable_keyring_unlock", True)))
             self.sw_pam.set_active(bool(self.state.get("pam_enabled", False)))
 
+            if self.sw_cosmic_applet is not None:
+                applet_installed = is_cosmic_applet_installed() and not self._is_flatpak()
+                self.sw_cosmic_applet.set_sensitive(applet_installed)
+                if applet_installed:
+                    self.sw_cosmic_applet.set_subtitle(_("Displays PIN status, live healthcheck warnings, and quick actions"))
+                    self.sw_cosmic_applet.set_active(is_cosmic_panel_applet_enabled())
+                elif self._is_flatpak():
+                    self.sw_cosmic_applet.set_subtitle(_("Configure panel applets in COSMIC Settings when running from Flatpak"))
+                    self.sw_cosmic_applet.set_active(False)
+                else:
+                    self.sw_cosmic_applet.set_subtitle(_("Panel applet binary not installed (tpm-pin-cosmic-applet)"))
+                    self.sw_cosmic_applet.set_active(False)
+
             self.sw_digits.set_active(bool(self.state.get("digits_only", True)))
             self.sw_simple.set_active(bool(self.state.get("disallow_simple_pins", True)))
             self.spin_min.set_value(int(self.state.get("min_length", 4)))
@@ -965,6 +1176,22 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["pam", cmd], on_done, need_root=True)
+
+    def on_cosmic_applet_toggle(self, switch, gparam):
+        if getattr(self, "_updating_ui", False):
+            return
+        active = switch.get_active()
+        try:
+            toggle_cosmic_panel_applet(active)
+            if active:
+                self.add_toast(Adw.Toast.new(_("COSMIC Panel applet enabled.")))
+            else:
+                self.add_toast(Adw.Toast.new(_("COSMIC Panel applet removed.")))
+        except Exception as exc:
+            self._updating_ui = True
+            switch.set_active(not active)
+            self._updating_ui = False
+            self._show_alert(_("COSMIC Panel Update Failed"), str(exc))
 
     def on_reset_da_clicked(self, btn):
         def execute_reset(lockout_auth=None):
@@ -1216,28 +1443,63 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             ]
 
             for item in checks:
+                check_id = item.get("id", "")
                 status = item.get("status", "info")
-                title = item.get("title", item.get("id", "Check"))
+                title = item.get("title", check_id or "Check")
                 detail = item.get("detail", "")
+                remediation = item.get("remediation", "")
                 icon_name, css_cls = icon_map.get(status, ("dialog-information-symbolic", "dim-label"))
 
                 row = Adw.ActionRow()
                 row.set_use_markup(False)
                 row.set_title(title)
-                row.set_subtitle(detail)
+                if remediation and status in ("warn", "fail"):
+                    row.set_subtitle(f"{detail}\n{_('Fix')}: {remediation}")
+                else:
+                    row.set_subtitle(detail)
                 img = Gtk.Image.new_from_icon_name(icon_name)
                 img.add_css_class(css_cls)
                 row.add_prefix(img)
+
+                if status in ("warn", "fail"):
+                    if check_id in ("pam_integration", "polkit_dropin"):
+                        btn_fix = Gtk.Button(label=_("Repair PAM"))
+                        btn_fix.set_valign(Gtk.Align.CENTER)
+                        btn_fix.connect("clicked", self._on_diag_repair_pam)
+                        row.add_suffix(btn_fix)
+                    elif check_id == "enrollment_sync" and self.state.get("keyring_pwd_stale", False):
+                        btn_fix = Gtk.Button(label=_("Sync Keyring"))
+                        btn_fix.set_valign(Gtk.Align.CENTER)
+                        btn_fix.connect("clicked", lambda *_: SyncKeyringDialog(self).present())
+                        row.add_suffix(btn_fix)
+
                 self.grp_diag_results.add(row)
                 self._diag_rows.append(row)
 
                 report_lines.append(f"[{status.upper()}] {title}: {detail}")
+                if remediation and status in ("warn", "fail"):
+                    report_lines.append(f"       Fix: {remediation}")
 
             self._last_diag_report = "\n".join(report_lines)
             self.btn_diag_copy.set_sensitive(True)
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_raw_async(cmd, on_done, need_root=as_root)
+
+    def _on_diag_repair_pam(self, btn):
+        btn.set_sensitive(False)
+
+        def on_done(ok, msg):
+            btn.set_sensitive(True)
+            if ok:
+                self.add_toast(Adw.Toast.new(_("PAM & Polkit integration repaired.")))
+                self.refresh_ui_async()
+                self.run_diagnostics(as_root=False)
+            else:
+                self._show_alert(_("Repair Failed"), msg or _("Failed to run tpm-pin-ctl pam enable."))
+            return GLib.SOURCE_REMOVE
+
+        self.run_ctl_async(["pam", "enable"], on_done, need_root=True)
 
     def on_copy_diag_clicked(self, btn):
         if not self._last_diag_report:

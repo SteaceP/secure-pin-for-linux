@@ -11,12 +11,13 @@ optdepends=(
     'gnome-keyring: Auto-unlock GNOME or COSMIC login keyring with PIN'
     'kwallet-pam: Auto-unlock KDE Plasma KWallet with PIN'
 )
-makedepends=('cmake' 'gcc' 'pkgconf')
+makedepends=('cmake' 'gcc' 'pkgconf' 'cargo' 'libxkbcommon' 'wayland')
 install=tpm-pin.install
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
+    export PATH="$HOME/.cargo/bin:$PATH"
     cmake -B build -S "$srcdir/$pkgname-$pkgver" \
         -DCMAKE_BUILD_TYPE=None \
         -DCMAKE_INSTALL_PREFIX=/usr \

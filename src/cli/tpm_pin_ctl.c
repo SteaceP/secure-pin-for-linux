@@ -8,7 +8,10 @@
 #include <limits.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <pwd.h>
@@ -195,6 +198,7 @@ typedef struct {
     const char *title;
     const char *status; /* "pass", "warn", "fail", "info" */
     char detail[384];
+    char remediation[256];
 } diag_check_t;
 
 __attribute__((format(printf, 7, 8)))
@@ -206,11 +210,145 @@ static void diag_add(diag_check_t *checks, size_t *count, size_t cap,
     c->id = id;
     c->title = title;
     c->status = status;
+    c->remediation[0] = '\0';
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(c->detail, sizeof(c->detail), fmt, ap);
     va_end(ap);
     (*count)++;
+}
+
+__attribute__((format(printf, 8, 9)))
+static void diag_add_fix(diag_check_t *checks, size_t *count, size_t cap,
+                         const char *id, const char *title, const char *status,
+                         const char *remediation, const char *fmt, ...) {
+    if (!checks || !count || *count >= cap) return;
+    diag_check_t *c = &checks[*count];
+    c->id = id;
+    c->title = title;
+    c->status = status;
+    if (remediation && remediation[0] != '\0') {
+        snprintf(c->remediation, sizeof(c->remediation), "%s", remediation);
+    } else {
+        c->remediation[0] = '\0';
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(c->detail, sizeof(c->detail), fmt, ap);
+    va_end(ap);
+    (*count)++;
+}
+
+static bool query_systemd_polkit_unit(bool *out_private_devices_no, bool *out_rw_tpm_pin) {
+    if (out_private_devices_no) *out_private_devices_no = false;
+    if (out_rw_tpm_pin) *out_rw_tpm_pin = false;
+
+    const char *systemctl_bin = (access("/usr/bin/systemctl", X_OK) == 0) ? "/usr/bin/systemctl"
+                              : (access("/bin/systemctl", X_OK) == 0) ? "/bin/systemctl" : NULL;
+    if (!systemctl_bin) return false;
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) return false;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        char *const args[] = {
+            (char *)systemctl_bin, "show",
+            "-p", "PrivateDevices",
+            "-p", "ReadWritePaths",
+            "polkit-agent-helper@probe.service", NULL
+        };
+        char *const envp[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", NULL };
+        execve(systemctl_bin, args, envp);
+        _exit(127);
+    }
+
+    close(pfd[1]);
+    char buf[2048] = {0};
+    size_t total = 0;
+    while (total + 1 < sizeof(buf)) {
+        ssize_t n = read(pfd[0], buf + total, sizeof(buf) - 1 - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    close(pfd[0]);
+    buf[total] = '\0';
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        return false;
+    }
+
+    if (out_private_devices_no && strstr(buf, "PrivateDevices=no") != NULL) {
+        *out_private_devices_no = true;
+    }
+    if (out_rw_tpm_pin && strstr(buf, "/var/lib/tpm-pin") != NULL) {
+        *out_rw_tpm_pin = true;
+    }
+    return true;
+}
+
+static bool file_contains_string_ci(const char *path, const char *needle) {
+    FILE *f = fopen(path, "re");
+    if (!f) return false;
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, needle) != NULL) {
+            found = true;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static bool detect_cosmic_session(void) {
+    const char *xdg = getenv("XDG_CURRENT_DESKTOP");
+    if (xdg && strcasestr(xdg, "cosmic") != NULL) {
+        return true;
+    }
+    return access("/usr/bin/cosmic-panel", X_OK) == 0;
+}
+
+static bool cosmic_panel_has_applet(const char *home_dir, const char *applet_id) {
+    if (!home_dir || !home_dir[0] || !applet_id) return false;
+    static const char *const files[] = {
+        "com.system76.CosmicPanel.Panel/v1/plugins_wings",
+        "com.system76.CosmicPanel.Panel/v1/plugins_center",
+        "com.system76.CosmicPanel.Dock/v1/plugins_wings",
+        "com.system76.CosmicPanel.Dock/v1/plugins_center",
+        NULL
+    };
+    for (size_t i = 0; files[i]; i++) {
+        char path[768];
+        snprintf(path, sizeof(path), "%s/.config/cosmic/%s", home_dir, files[i]);
+        if (file_contains_string_ci(path, applet_id)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool file_mode_ok_executable_root(const char *path, bool require_setuid,
@@ -290,7 +428,7 @@ static void print_usage(const char *prog) {
     printf("  %s verify [--user <username>]\n", prog);
     printf("  %s remove [--user <username>]\n", prog);
     printf("  %s list [--json]\n", prog);
-    printf("  %s doctor [--json] [--user <username>]\n", prog);
+    printf("  %s doctor [--json] [--strict] [--user <username>]\n", prog);
     printf("  %s pam <enable|disable [--uninstall]|status>\n", prog);
     printf("  %s da-reset [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
     printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
@@ -333,6 +471,7 @@ int main(int argc, char **argv) {
     bool opt_owner_auth_stdin = false;
     bool opt_lockout_auth_stdin = false;
     bool json_output = false;
+    bool opt_strict = false;
     bool opt_uninstall = false;
     const char *arg_max_tries = NULL;
     const char *arg_recovery_sec = NULL;
@@ -343,6 +482,8 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) {
             json_output = true;
+        } else if (strcmp(argv[i], "--strict") == 0) {
+            opt_strict = true;
         } else if (strcmp(argv[i], "--uninstall") == 0) {
             opt_uninstall = true;
         } else if (strcmp(argv[i], "--user") == 0) {
@@ -1017,7 +1158,7 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(action, "doctor") == 0) {
-        diag_check_t checks[16];
+        diag_check_t checks[32];
         size_t nchecks = 0;
         size_t cap = sizeof(checks) / sizeof(checks[0]);
 
@@ -1027,8 +1168,9 @@ int main(int argc, char **argv) {
 
         /* 1. TPM device presence & accessibility */
         if (!status.tpm_present) {
-            diag_add(checks, &nchecks, cap, "tpm_device", "TPM 2.0 Device", "fail",
-                     "No TPM 2.0 device detected on this system.");
+            diag_add_fix(checks, &nchecks, cap, "tpm_device", "TPM 2.0 Device", "fail",
+                         "Verify TPM 2.0 is enabled in UEFI/BIOS firmware and tpm_tis/tpm_crb kernel module is loaded.",
+                         "No TPM 2.0 device detected on this system.");
         } else if (status.tpm_accessible) {
             diag_add(checks, &nchecks, cap, "tpm_device", "TPM 2.0 Device", "pass",
                      "%s detected and accessible (%s).",
@@ -1039,34 +1181,99 @@ int main(int argc, char **argv) {
                      "TPM 2.0 detected (%s); /dev/tpmrm0 is root-protected as expected.",
                      status.hardware_type[0] ? status.hardware_type : "Standard TPM 2.0");
         } else {
-            diag_add(checks, &nchecks, cap, "tpm_device", "TPM 2.0 Device", "fail",
-                     "TPM 2.0 present in sysfs but failed to initialize TCTI.");
+            diag_add_fix(checks, &nchecks, cap, "tpm_device", "TPM 2.0 Device", "fail",
+                         "Check /dev/tpmrm0 permissions and tpm2-tss TCTI configuration.",
+                         "TPM 2.0 present in sysfs but failed to initialize TCTI.");
         }
 
-        /* 2. TPM Dictionary Attack lockout */
+        /* 2. TPM device node permissions & legacy udev rule absence */
+        struct stat dst;
+        bool has_legacy_udev = (lstat("/etc/udev/rules.d/70-tpm-pin.rules", &dst) == 0);
+        struct stat tpm_dev_st;
+        bool dev_checked = (stat("/dev/tpmrm0", &tpm_dev_st) == 0 && S_ISCHR(tpm_dev_st.st_mode));
+        bool dev_world_writable = (dev_checked && (tpm_dev_st.st_mode & S_IWOTH) != 0);
+        if (dev_world_writable) {
+            diag_add_fix(checks, &nchecks, cap, "tpm_device_perms", "TPM Device Permission Hardening", "fail",
+                         "Remove insecure udev rules granting world write access to /dev/tpmrm0 and run 'sudo tpm-pin-ctl pam enable'.",
+                         "/dev/tpmrm0 is world-writable (mode 0%o); unprivileged users can tamper with TPM DA lockout.",
+                         (unsigned int)(tpm_dev_st.st_mode & 0777));
+        } else if (has_legacy_udev) {
+            diag_add_fix(checks, &nchecks, cap, "tpm_device_perms", "TPM Device Permission Hardening", "warn",
+                         "Run 'sudo tpm-pin-ctl pam enable' to remove /etc/udev/rules.d/70-tpm-pin.rules.",
+                         "Deprecated /etc/udev/rules.d/70-tpm-pin.rules exists.");
+        } else if (dev_checked) {
+            diag_add(checks, &nchecks, cap, "tpm_device_perms", "TPM Device Permission Hardening", "pass",
+                     "/dev/tpmrm0 mode 0%o (uid %u) and no insecure udev overrides present.",
+                     (unsigned int)(tpm_dev_st.st_mode & 0777), (unsigned int)tpm_dev_st.st_uid);
+        } else {
+            diag_add(checks, &nchecks, cap, "tpm_device_perms", "TPM Device Permission Hardening", "pass",
+                     "No insecure unprivileged /dev/tpmrm* udev overrides present.");
+        }
+
+        /* 3. Per-user software guard & hardware TPM Dictionary Attack lockout */
+        uint32_t user_fails = status.is_enrolled ? tpm_pin_get_user_failed_tries(uid, &cfg) : 0;
+        uint32_t user_limit = cfg.da_max_tries ? cfg.da_max_tries : 5;
         if (status.tpm_present && status.tpm_accessible) {
-            if (status.is_locked_out) {
-                diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "fail",
-                         "TPM is LOCKED OUT (%u/%u failed attempts). Run 'sudo tpm-pin-ctl da-reset'.",
-                         status.failed_tries, status.max_tries);
-            } else if (status.failed_tries > 0) {
-                diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "warn",
-                         "%u of %u failed hardware attempts recorded.",
-                         status.failed_tries, status.max_tries);
+            if (status.is_locked_out || user_fails >= user_limit) {
+                diag_add_fix(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "fail",
+                             "Run 'sudo tpm-pin-ctl da-reset' or wait for cooldown recovery.",
+                             "Lockout active (hardware %u/%u, user guard %u/%u failed attempts).",
+                             status.failed_tries, status.max_tries, user_fails, user_limit);
+            } else if (status.failed_tries > 0 || user_fails > 0) {
+                diag_add_fix(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "warn",
+                             "Wait for cooldown recovery or run 'sudo tpm-pin-ctl da-reset'.",
+                             "Failed PIN attempts recorded (hardware %u/%u, user guard %u/%u).",
+                             status.failed_tries, status.max_tries, user_fails, user_limit);
             } else {
                 diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "pass",
-                         "Ready (0/%u failed attempts, policy max: %u).",
-                         status.max_tries, cfg.da_max_tries);
+                         "Ready (hardware 0/%u, user guard 0/%u failed attempts).",
+                         status.max_tries, user_limit);
             }
         } else if (status.tpm_present) {
-            diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "info",
-                     "Run diagnostics as administrator to query live hardware DA counters.");
+            if (user_fails >= user_limit) {
+                diag_add_fix(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "fail",
+                             "Wait for cooldown recovery or run 'sudo tpm-pin-ctl da-reset'.",
+                             "Per-user PIN guard locked out (%u/%u failed attempts).",
+                             user_fails, user_limit);
+            } else if (user_fails > 0) {
+                diag_add_fix(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "warn",
+                             "Wait for cooldown recovery or run 'sudo tpm-pin-ctl da-reset'.",
+                             "Per-user guard recorded %u/%u failed attempts (run as admin for hardware DA counter).",
+                             user_fails, user_limit);
+            } else {
+                diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "pass",
+                         "User guard ready (0/%u failed attempts; run as admin for live hardware DA counters).",
+                         user_limit);
+            }
         } else {
             diag_add(checks, &nchecks, cap, "tpm_da_lockout", "TPM DA Lockout State", "warn",
                      "Skipped (no TPM device accessible).");
         }
 
-        /* 3. Setuid verification helper */
+        /* 4. System configuration integrity */
+        struct stat cfg_st;
+        if (lstat(TPM_PIN_DEFAULT_CONFIG_PATH, &cfg_st) != 0) {
+            diag_add(checks, &nchecks, cap, "config_integrity", "System Configuration Integrity", "info",
+                     "%s not present; built-in secure defaults active.", TPM_PIN_DEFAULT_CONFIG_PATH);
+        } else if (!S_ISREG(cfg_st.st_mode) || cfg_st.st_uid != 0 || (cfg_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+            diag_add_fix(checks, &nchecks, cap, "config_integrity", "System Configuration Integrity", "fail",
+                         "Ensure /etc/tpm-pin/config.conf is a regular file owned by root:root with mode 0644.",
+                         "%s is a symlink or has unsafe ownership/mode (uid %u, mode 0%o).",
+                         TPM_PIN_DEFAULT_CONFIG_PATH, (unsigned int)cfg_st.st_uid, (unsigned int)(cfg_st.st_mode & 0777));
+        } else if (status.is_enrolled && !cfg.enable_login && !cfg.enable_lockscreen &&
+                   !cfg.enable_sudo && !cfg.enable_polkit) {
+            diag_add_fix(checks, &nchecks, cap, "config_integrity", "System Configuration Integrity", "warn",
+                         "Enable at least one authentication scope in Secure PIN Settings or via 'sudo tpm-pin-ctl config set'.",
+                         "%s verified (mode 0%o), but all PIN authentication scopes are disabled.",
+                         TPM_PIN_DEFAULT_CONFIG_PATH, (unsigned int)(cfg_st.st_mode & 0777));
+        } else {
+            diag_add(checks, &nchecks, cap, "config_integrity", "System Configuration Integrity", "pass",
+                     "%s verified (regular root-owned file, mode 0%o, PCR7=%s, min_len=%u).",
+                     TPM_PIN_DEFAULT_CONFIG_PATH, (unsigned int)(cfg_st.st_mode & 0777),
+                     cfg.bind_pcr7 ? "on" : "off", cfg.min_length);
+        }
+
+        /* 5. Setuid verification helper */
         const char *verify_candidates[] = {
 #ifdef TPM_PIN_VERIFY_PATH
             TPM_PIN_VERIFY_PATH,
@@ -1086,7 +1293,8 @@ int main(int argc, char **argv) {
         bool helper_safe = false;
         for (size_t i = 0; verify_candidates[i]; i++) {
             bool exists = false;
-            if (file_mode_ok_executable_root(verify_candidates[i], true, &helper_st, &exists)) {
+            if (file_mode_ok_executable_root(verify_candidates[i], true, &helper_st, &exists) &&
+                (helper_st.st_mode & S_IXOTH) != 0) {
                 found_helper = verify_candidates[i];
                 helper_found = true;
                 helper_safe = true;
@@ -1101,15 +1309,20 @@ int main(int argc, char **argv) {
                      "%s installed with mode 0%o (root-owned, setuid).",
                      found_helper, (unsigned int)(helper_st.st_mode & 07777));
         } else if (helper_found) {
-            diag_add(checks, &nchecks, cap, "tpm_verify_helper", "Lockscreen Setuid Helper", "fail",
-                     "%s has unsafe ownership or missing setuid bit (mode 0%o, uid %u).",
-                     found_helper, (unsigned int)(helper_st.st_mode & 07777), (unsigned int)helper_st.st_uid);
+            diag_add_fix(checks, &nchecks, cap, "tpm_verify_helper", "Lockscreen Setuid Helper", "fail",
+                         "Reinstall tpm-pin package or run 'sudo chmod 4755' on tpm-pin-verify owned by root:root.",
+                         "%s has unsafe ownership or missing setuid/exec bit (mode 0%o, uid %u).",
+                         found_helper, (unsigned int)(helper_st.st_mode & 07777), (unsigned int)helper_st.st_uid);
+        } else if (cfg.enable_lockscreen) {
+            diag_add_fix(checks, &nchecks, cap, "tpm_verify_helper", "Lockscreen Setuid Helper", "fail",
+                         "Install tpm-pin system package so tpm-pin-verify is available for unprivileged lock screens.",
+                         "enable_lockscreen=true, but tpm-pin-verify helper was not found in system paths.");
         } else {
             diag_add(checks, &nchecks, cap, "tpm_verify_helper", "Lockscreen Setuid Helper", "warn",
                      "Installed tpm-pin-verify helper not found in standard system paths.");
         }
 
-        /* 4. PAM module binary */
+        /* 6. PAM module binary + live dlopen/dlsym verification */
         const char *pam_candidates[] = {
             "/usr/lib/security/pam_tpm_pin.so",
             "/usr/lib64/security/pam_tpm_pin.so",
@@ -1137,38 +1350,96 @@ int main(int argc, char **argv) {
             }
         }
         if (pam_safe) {
-            diag_add(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "pass",
-                     "%s present (root-owned, mode 0%o).",
-                     found_pam, (unsigned int)(pam_st.st_mode & 0777));
+            (void)dlerror();
+            void *pam_handle = dlopen(found_pam, RTLD_NOW | RTLD_LOCAL);
+            if (!pam_handle) {
+                const char *dl_err = dlerror();
+                diag_add_fix(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
+                             "Rebuild and reinstall tpm-pin against current system OpenSSL/libtss2/PAM libraries.",
+                             "%s failed live dlopen(): %s", found_pam, dl_err ? dl_err : "unknown error");
+            } else {
+                static const char *const req_syms[] = {
+                    "pam_sm_authenticate", "pam_sm_setcred", "pam_sm_acct_mgmt",
+                    "pam_sm_open_session", "pam_sm_close_session", "pam_sm_chauthtok", NULL
+                };
+                const char *missing_sym = NULL;
+                for (size_t s = 0; req_syms[s]; s++) {
+                    if (!dlsym(pam_handle, req_syms[s])) {
+                        missing_sym = req_syms[s];
+                        break;
+                    }
+                }
+                dlclose(pam_handle);
+                if (missing_sym) {
+                    diag_add_fix(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
+                                 "Reinstall tpm-pin package; PAM module is corrupted or incomplete.",
+                                 "%s is missing required PAM symbol '%s'.", found_pam, missing_sym);
+                } else {
+                    diag_add(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "pass",
+                             "%s present (mode 0%o, root-owned) and passed live dlopen() + symbol checks.",
+                             found_pam, (unsigned int)(pam_st.st_mode & 0777));
+                }
+            }
         } else if (pam_found) {
-            diag_add(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
-                     "%s has unsafe ownership or permissions (mode 0%o, uid %u).",
-                     found_pam, (unsigned int)(pam_st.st_mode & 0777), (unsigned int)pam_st.st_uid);
+            diag_add_fix(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
+                         "Fix ownership/permissions on pam_tpm_pin.so (chown 0:0, chmod 0755).",
+                         "%s has unsafe ownership or permissions (mode 0%o, uid %u).",
+                         found_pam, (unsigned int)(pam_st.st_mode & 0777), (unsigned int)pam_st.st_uid);
         } else if (pam_active) {
-            diag_add(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
-                     "PAM integration is active but pam_tpm_pin.so was not found in system security directories.");
+            diag_add_fix(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "fail",
+                         "Install tpm-pin or run 'sudo tpm-pin-ctl pam disable' immediately to avoid PAM lookup errors.",
+                         "PAM integration is active but pam_tpm_pin.so was not found in system security directories.");
         } else {
             diag_add(checks, &nchecks, cap, "pam_module", "PAM Module Binary", "warn",
                      "pam_tpm_pin.so not found in system PAM security directories.");
         }
 
-        /* 5. PAM integration status */
+        /* 7. Deep PAM stack ordering, jump-offset, password & keyring hook audit */
+        pam_audit_result_t pam_audit;
+        bool audited = pam_manager_audit(&cfg, &pam_audit);
         if (pam_active) {
-            diag_add(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "pass",
-                     "Enabled for %s.", pam_manager_distro_name(pam_manager_detect_distro()));
+            if (!audited || !pam_audit.found_in_auth) {
+                diag_add(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "pass",
+                         "Enabled for %s.", pam_manager_distro_name(pam_manager_detect_distro()));
+            } else if (!pam_audit.before_pam_unix || !pam_audit.has_open_err_ignore || !pam_audit.jump_offset_ok) {
+                diag_add_fix(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "fail",
+                             "Run 'sudo tpm-pin-ctl pam enable' to repair PAM rule ordering and jump offsets.",
+                             "%s", pam_audit.detail);
+            } else if (!pam_audit.has_password_hook) {
+                diag_add_fix(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "warn",
+                             "Run 'sudo tpm-pin-ctl pam enable' to restore the passive password change hook.",
+                             "%s", pam_audit.detail);
+            } else if (pam_audit.keyring_hook_checked && !pam_audit.keyring_hook_ok) {
+                diag_add_fix(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "warn",
+                             "Run 'sudo tpm-pin-ctl pam enable' to configure desktop keyring hooks in /etc/pam.d/system-local-login.",
+                             "PAM auth/password rules valid in %s, but desktop keyring hook is missing from /etc/pam.d/system-local-login.",
+                             pam_audit.auth_file);
+            } else {
+                diag_add(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "pass",
+                         "Enabled for %s (%s).",
+                         pam_manager_distro_name(pam_manager_detect_distro()),
+                         pam_audit.detail);
+            }
         } else if (status.is_enrolled) {
-            diag_add(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "warn",
-                     "PIN is enrolled, but PAM integration is disabled. Run 'sudo tpm-pin-ctl pam enable'.");
+            diag_add_fix(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "warn",
+                         "Run 'sudo tpm-pin-ctl pam enable' or enable PAM in Secure PIN Settings.",
+                         "PIN is enrolled, but PAM integration is disabled.");
         } else {
             diag_add(checks, &nchecks, cap, "pam_integration", "System PAM Integration", "info",
                      "Disabled (%s).", pam_manager_distro_name(pam_manager_detect_distro()));
         }
 
-        /* 6. Polkit systemd drop-in */
+        /* 8. Polkit policy & live systemd sandbox drop-in verification */
         if (!cfg.enable_polkit) {
             diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "info",
                      "Polkit PIN authentication is disabled in configuration.");
         } else {
+            const char *polkit_policy = "/usr/share/polkit-1/actions/io.github.securepin.policy";
+            struct stat pol_st;
+            bool policy_bad = (lstat(polkit_policy, &pol_st) == 0 &&
+                               (!S_ISREG(pol_st.st_mode) || pol_st.st_uid != 0 ||
+                                (pol_st.st_mode & (S_IWGRP | S_IWOTH)) != 0));
+
             const char *mask_path = "/etc/systemd/system/polkit-agent-helper@.service.d/50-tpm-pin.conf";
             const char *etc_dropin = "/etc/systemd/system/polkit-agent-helper@.service.d/tpm-pin.conf";
             const char *usr_dropin = "/usr/lib/systemd/system/polkit-agent-helper@.service.d/50-tpm-pin.conf";
@@ -1194,77 +1465,106 @@ int main(int argc, char **argv) {
                 active_dropin = lib_dropin;
             }
 
-            if (masked) {
-                diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in",
-                         pam_active ? "warn" : "info",
-                         pam_active
-                         ? "Drop-in is masked by /dev/null while PAM is active; run 'sudo tpm-pin-ctl pam enable'."
-                         : "Drop-in is masked while PAM integration is disabled.");
+            if (policy_bad) {
+                diag_add_fix(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "fail",
+                             "Reinstall tpm-pin so Polkit action policy is root-owned and non-writable.",
+                             "%s has unsafe ownership or permissions.", polkit_policy);
+            } else if (masked) {
+                diag_add_fix(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in",
+                             pam_active ? "warn" : "info",
+                             pam_active ? "Run 'sudo tpm-pin-ctl pam enable' to unmask the Polkit drop-in." : "",
+                             pam_active
+                             ? "Drop-in is masked by /dev/null while PAM is active."
+                             : "Drop-in is masked while PAM integration is disabled.");
             } else if (active_dropin) {
-                bool has_rw_paths = false;
-                FILE *df = fopen(active_dropin, "re");
-                if (df) {
-                    char dline[512];
-                    while (fgets(dline, sizeof(dline), df)) {
-                        if (strstr(dline, "ReadWritePaths") != NULL) {
-                            has_rw_paths = true;
-                            break;
-                        }
-                    }
-                    fclose(df);
-                }
-                if (!has_rw_paths) {
-                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
-                             "Drop-in at %s lacks ReadWritePaths for %s; run 'sudo tpm-pin-ctl pam enable'.",
-                             active_dropin, cfg.data_dir);
-                } else if (active_dropin == etc_dropin) {
-                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
-                             "Active override present at %s.", etc_dropin);
+                bool has_rw_paths = file_contains_string_ci(active_dropin, "ReadWritePaths");
+                bool has_priv_no = file_contains_string_ci(active_dropin, "PrivateDevices=no");
+                bool has_dev_allow = file_contains_string_ci(active_dropin, "/dev/tpmrm0");
+                if (!has_rw_paths || !has_priv_no || !has_dev_allow) {
+                    diag_add_fix(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
+                                 "Run 'sudo tpm-pin-ctl pam enable' to update the Polkit systemd drop-in.",
+                                 "Drop-in at %s is missing PrivateDevices=no, DeviceAllow=/dev/tpmrm0, or ReadWritePaths.",
+                                 active_dropin);
                 } else {
-                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
-                             "Packaged systemd drop-in active for polkit-agent-helper@.");
+                    bool live_priv_no = false, live_rw = false;
+                    bool queried = query_systemd_polkit_unit(&live_priv_no, &live_rw);
+                    if (queried && (!live_priv_no || !live_rw)) {
+                        diag_add_fix(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
+                                     "Run 'sudo systemctl daemon-reload' so systemd loads the updated Polkit drop-in.",
+                                     "Drop-in at %s exists on disk, but systemd has not loaded PrivateDevices=no / ReadWritePaths yet.",
+                                     active_dropin);
+                    } else if (queried) {
+                        diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
+                                 "Active override at %s loaded by systemd (PrivateDevices=no, ReadWritePaths active).",
+                                 active_dropin);
+                    } else {
+                        diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
+                                 "Active override present at %s.", active_dropin);
+                    }
                 }
             } else {
-                diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
-                         "Polkit systemd drop-in not found; graphical pkexec PIN prompts may be blocked.");
+                diag_add_fix(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
+                             "Run 'sudo tpm-pin-ctl pam enable' to install the Polkit TPM sandbox drop-in.",
+                             "Polkit systemd drop-in not found; graphical pkexec PIN prompts may be blocked.");
             }
         }
 
-        /* 7. Sealed data directory security */
-        struct stat dst;
+        /* 9. Sealed data directory security */
         if (lstat(cfg.data_dir, &dst) != 0) {
             diag_add(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "info",
                      "%s does not exist yet (created automatically on first PIN enrollment).", cfg.data_dir);
         } else if (!S_ISDIR(dst.st_mode)) {
-            diag_add(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "fail",
-                     "%s is not a real directory (possible symlink or irregular file).", cfg.data_dir);
+            diag_add_fix(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "fail",
+                         "Remove symlink/file at data_dir and recreate a root-owned 0755 directory.",
+                         "%s is not a real directory (possible symlink or irregular file).", cfg.data_dir);
         } else if ((strcmp(cfg.data_dir, TPM_PIN_DEFAULT_DATA_DIR) == 0 && dst.st_uid != 0) ||
                    (dst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-            diag_add(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "fail",
-                     "%s has unsafe ownership or permissions (uid %u, mode 0%o).",
-                     cfg.data_dir, (unsigned int)dst.st_uid, (unsigned int)(dst.st_mode & 0777));
+            diag_add_fix(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "fail",
+                         "Run 'sudo chown 0:0 /var/lib/tpm-pin && sudo chmod 0755 /var/lib/tpm-pin'.",
+                         "%s has unsafe ownership or permissions (uid %u, mode 0%o).",
+                         cfg.data_dir, (unsigned int)dst.st_uid, (unsigned int)(dst.st_mode & 0777));
         } else {
             diag_add(checks, &nchecks, cap, "data_dir_perms", "Credential Storage Directory", "pass",
                      "%s exists with secure permissions (mode 0%o).",
                      cfg.data_dir, (unsigned int)(dst.st_mode & 0777));
         }
 
-        /* 8. Enrollment & Config sync */
+        /* 10. Per-user sealed blob permissions, format, SRK & live TPM load verification */
+        if (status.is_enrolled) {
+            tpm_pin_blob_audit_t baudit;
+            bool baudit_ok = tpm_pin_audit_user_blob(uid, &cfg, &baudit);
+            if (!baudit_ok) {
+                diag_add_fix(checks, &nchecks, cap, "blob_integrity", "Sealed Blob & TPM Load", "fail",
+                             "Re-enroll your PIN ('sudo tpm-pin-ctl enroll') or fix permissions on /var/lib/tpm-pin.",
+                             "%s", baudit.detail);
+            } else {
+                diag_add(checks, &nchecks, cap, "blob_integrity", "Sealed Blob & TPM Load", "pass",
+                         "%s", baudit.detail);
+            }
+        } else {
+            diag_add(checks, &nchecks, cap, "blob_integrity", "Sealed Blob & TPM Load", "info",
+                     "Skipped (no PIN enrolled for user '%s').", username ? username : "unknown");
+        }
+
+        /* 11. Enrollment & Config sync */
         if (!status.is_enrolled) {
             diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "info",
                      "User '%s' (UID %u) has no PIN enrolled.",
                      username ? username : "unknown", (unsigned int)uid);
         } else if (status.keyring_pwd_stale) {
-            diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
-                     "Sealed keyring password is out of sync after a login password change. Run 'sudo tpm-pin-ctl sync-keyring'.");
+            diag_add_fix(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
+                         "Run 'sudo tpm-pin-ctl sync-keyring' or click Sync Keyring in Settings.",
+                         "Sealed keyring password is out of sync after a login password change.");
         } else if (cfg.bind_pcr7 != status.pcr7_bound) {
-            diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
-                     "Config bind_pcr7=%s differs from sealed blob (%s). Run 'change-pin' to re-seal.",
-                     cfg.bind_pcr7 ? "true" : "false",
-                     status.pcr7_bound ? "bound" : "unbound");
+            diag_add_fix(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
+                         "Run 'sudo tpm-pin-ctl change-pin' (or Change PIN in Settings) to re-seal with updated PCR 7 policy.",
+                         "Config bind_pcr7=%s differs from sealed blob (%s).",
+                         cfg.bind_pcr7 ? "true" : "false",
+                         status.pcr7_bound ? "bound" : "unbound");
         } else if (cfg.enable_keyring_unlock && !status.keyring_pwd_saved) {
-            diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
-                     "Keyring auto-unlock is enabled, but no login password is sealed. Re-enroll PIN.");
+            diag_add_fix(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
+                         "Re-enroll PIN ('sudo tpm-pin-ctl enroll') or disable enable_keyring_unlock.",
+                         "Keyring auto-unlock is enabled, but no login password is sealed.");
         } else {
             diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "pass",
                      "User '%s' PIN sealed and in sync (PCR7=%s, Keyring=%s).",
@@ -1273,34 +1573,49 @@ int main(int argc, char **argv) {
                      status.keyring_pwd_saved ? "saved" : "none");
         }
 
-        /* 9. UEFI Secure Boot & PCR 7 integrity */
+        /* 12. UEFI Secure Boot & PCR 7 integrity (TPM + sysfs SHA-256 PCR 7 probe) */
         bool pcr7_active = cfg.bind_pcr7 || status.pcr7_bound;
+        char pcr7_prefix[16] = {0};
+        bool sysfs_pcr7_pop = false;
+        bool sysfs_pcr7_ok = tpm_engine_is_pcr7_populated_sysfs(&sysfs_pcr7_pop, pcr7_prefix, sizeof(pcr7_prefix));
+        bool pcr7_checked = status.pcr7_checked || sysfs_pcr7_ok;
+        bool pcr7_populated = status.pcr7_checked ? status.pcr7_populated : sysfs_pcr7_pop;
+
         if (status.secure_boot_state == 1) {
-            if (status.pcr7_checked && !status.pcr7_populated) {
-                diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "warn",
-                         "UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes.");
+            if (pcr7_checked && !pcr7_populated) {
+                diag_add_fix(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7",
+                             pcr7_active ? "fail" : "warn",
+                             "Disable bind_pcr7 or inspect firmware TPM event log; SHA-256 PCR 7 is unmeasured.",
+                             "UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes.");
+            } else if (pcr7_checked && pcr7_prefix[0] != '\0') {
+                diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "pass",
+                         "UEFI Secure Boot is enabled and SHA-256 PCR 7 is populated (%s...).", pcr7_prefix);
             } else {
                 diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "pass",
                          "UEFI Secure Boot is enabled%s.",
-                         status.pcr7_checked ? " and PCR 7 is populated" : "");
+                         pcr7_checked ? " and PCR 7 is populated" : "");
             }
         } else if (status.secure_boot_state == 0) {
-            diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7",
-                     pcr7_active ? "warn" : "info",
-                     "UEFI Secure Boot is disabled; PCR 7 binding does not verify signed boot chain.");
+            diag_add_fix(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7",
+                         pcr7_active ? "warn" : "info",
+                         pcr7_active ? "Enable UEFI Secure Boot in BIOS or set bind_pcr7=false." : "",
+                         "UEFI Secure Boot is disabled; PCR 7 binding does not verify signed boot chain.");
         } else {
             diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7",
                      pcr7_active ? "warn" : "info",
                      "UEFI Secure Boot state unavailable (non-UEFI boot or restricted efivars).");
         }
 
-        /* 10. TPM hierarchy auth status */
+        /* 13. TPM hierarchy auth status */
         if (status.tpm_present && status.tpm_accessible) {
-            if (status.owner_auth_set || status.lockout_auth_set) {
-                diag_add(checks, &nchecks, cap, "tpm_hierarchy_auth", "TPM Hierarchy Authorization", "warn",
-                         "TPM hierarchy auth is set (owner=%s, lockout=%s); non-empty passwords may block enrollment or DA reset.",
-                         status.owner_auth_set ? "set" : "clear",
-                         status.lockout_auth_set ? "set" : "clear");
+            if (status.owner_auth_set) {
+                diag_add_fix(checks, &nchecks, cap, "tpm_hierarchy_auth", "TPM Hierarchy Authorization", "warn",
+                             "Pass --owner-auth-stdin or enter the Owner password in Settings when enrolling/rotating PIN.",
+                             "TPM Owner hierarchy has a password set (owner=set, lockout=%s).",
+                             status.lockout_auth_set ? "set" : "clear");
+            } else if (status.lockout_auth_set) {
+                diag_add(checks, &nchecks, cap, "tpm_hierarchy_auth", "TPM Hierarchy Authorization", "info",
+                         "Owner hierarchy is clear (enrollment works normally); firmware Lockout hierarchy has auth set (lockout password only needed for da-reset/da-config).");
             } else {
                 diag_add(checks, &nchecks, cap, "tpm_hierarchy_auth", "TPM Hierarchy Authorization", "pass",
                          "TPM Owner and Lockout hierarchies use empty authorization as expected.");
@@ -1310,7 +1625,7 @@ int main(int argc, char **argv) {
                      "Run diagnostics as administrator to check TPM hierarchy authorization flags.");
         }
 
-        /* 9. Keyring PAM module availability */
+        /* 14. Keyring PAM module availability */
         if (!cfg.enable_keyring_unlock) {
             diag_add(checks, &nchecks, cap, "keyring_pam", "Desktop Keyring PAM Modules", "info",
                      "Keyring auto-unlock is disabled in configuration.");
@@ -1367,13 +1682,33 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* 10. Legacy udev rule absence */
-        if (lstat("/etc/udev/rules.d/70-tpm-pin.rules", &dst) == 0) {
-            diag_add(checks, &nchecks, cap, "legacy_udev", "TPM Device Permission Hardening", "warn",
-                     "Deprecated /etc/udev/rules.d/70-tpm-pin.rules exists; run 'sudo tpm-pin-ctl pam enable' to remove.");
-        } else {
-            diag_add(checks, &nchecks, cap, "legacy_udev", "TPM Device Permission Hardening", "pass",
-                     "No insecure unprivileged /dev/tpmrm* udev overrides present.");
+        /* 15. Optional COSMIC DE Panel Applet check */
+        if (detect_cosmic_session()) {
+            bool applet_bin = (access("/usr/bin/tpm-pin-cosmic-applet", X_OK) == 0 ||
+                               access("/usr/local/bin/tpm-pin-cosmic-applet", X_OK) == 0);
+            bool applet_desk = (access("/usr/share/applications/io.github.securepin.CosmicApplet.desktop", R_OK) == 0 ||
+                                access("/usr/local/share/applications/io.github.securepin.CosmicApplet.desktop", R_OK) == 0);
+            const char *home_dir = NULL;
+            struct passwd pwd_s;
+            struct passwd *pw = NULL;
+            char pwbuf[1024];
+            if (getpwuid_r(uid, &pwd_s, pwbuf, sizeof(pwbuf), &pw) == 0 && pw && pw->pw_dir && pw->pw_dir[0]) {
+                home_dir = pw->pw_dir;
+            } else if (uid == geteuid()) {
+                home_dir = getenv("HOME");
+            }
+            bool pinned = cosmic_panel_has_applet(home_dir, "io.github.securepin.CosmicApplet");
+
+            if (applet_bin && applet_desk && pinned) {
+                diag_add(checks, &nchecks, cap, "cosmic_applet", "COSMIC Panel Applet", "pass",
+                         "Installed and pinned to user COSMIC Panel.");
+            } else if (applet_bin && applet_desk) {
+                diag_add(checks, &nchecks, cap, "cosmic_applet", "COSMIC Panel Applet", "info",
+                         "Installed and ready (enable 'Show Applet in COSMIC Panel' in Secure PIN Settings if desired).");
+            } else {
+                diag_add(checks, &nchecks, cap, "cosmic_applet", "COSMIC Panel Applet", "info",
+                         "Optional COSMIC panel applet binary not installed.");
+            }
         }
 
         size_t pass_cnt = 0, warn_cnt = 0, fail_cnt = 0;
@@ -1383,6 +1718,7 @@ int main(int argc, char **argv) {
             else if (strcmp(checks[i].status, "fail") == 0) fail_cnt++;
         }
 
+        bool diag_ok = (fail_cnt == 0) && (!opt_strict || warn_cnt == 0);
         if (json_output) {
             printf("{\n");
             printf("  \"version\": ");
@@ -1392,7 +1728,7 @@ int main(int argc, char **argv) {
             print_json_escaped(username ? username : "unknown");
             printf(",\n");
             printf("  \"uid\": %u,\n", (unsigned int)uid);
-            printf("  \"ok\": %s,\n", (fail_cnt == 0) ? "true" : "false");
+            printf("  \"ok\": %s,\n", diag_ok ? "true" : "false");
             printf("  \"pass\": %zu,\n", pass_cnt);
             printf("  \"warn\": %zu,\n", warn_cnt);
             printf("  \"fail\": %zu,\n", fail_cnt);
@@ -1410,6 +1746,11 @@ int main(int argc, char **argv) {
                 printf(",\n");
                 printf("      \"detail\": ");
                 print_json_escaped(checks[i].detail);
+                if (checks[i].remediation[0] != '\0') {
+                    printf(",\n");
+                    printf("      \"remediation\": ");
+                    print_json_escaped(checks[i].remediation);
+                }
                 printf("\n");
                 printf("    }%s\n", (i + 1 < nchecks) ? "," : "");
             }
@@ -1423,11 +1764,15 @@ int main(int argc, char **argv) {
                 else if (strcmp(checks[i].status, "warn") == 0) tag = "[WARN]";
                 else if (strcmp(checks[i].status, "fail") == 0) tag = "[FAIL]";
                 printf("%-7s %-30s %s\n", tag, checks[i].title, checks[i].detail);
+                if (checks[i].remediation[0] != '\0' &&
+                    (strcmp(checks[i].status, "warn") == 0 || strcmp(checks[i].status, "fail") == 0)) {
+                    printf("        Fix: %s\n", checks[i].remediation);
+                }
             }
             printf("\nSummary: %zu passed, %zu warnings, %zu failures.\n", pass_cnt, warn_cnt, fail_cnt);
         }
 
-        exit_code = (fail_cnt == 0) ? 0 : 1;
+        exit_code = diag_ok ? 0 : 1;
         goto cleanup;
     }
 

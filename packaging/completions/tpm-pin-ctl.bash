@@ -21,8 +21,12 @@ _tpm_pin_ctl_completions() {
 
     local subcmd="${COMP_WORDS[1]}"
     case "$subcmd" in
-        status|doctor)
+        status)
             COMPREPLY=( $(compgen -W "--json --user" -- "$cur") )
+            return 0
+            ;;
+        doctor)
+            COMPREPLY=( $(compgen -W "--json --strict --user" -- "$cur") )
             return 0
             ;;
         enroll|change-pin|sync-keyring)

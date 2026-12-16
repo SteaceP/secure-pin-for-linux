@@ -9,6 +9,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(BUILD_GUI_ONLY "Build only the GUI application and desktop integration assets (e.g. for Flatpak)" OFF)
 option(INSTALL_PAM_CONFIGS "Install pam-auth-update profile (Debian/Ubuntu)" ON)
+option(BUILD_COSMIC_APPLET "Build native Rust/libcosmic COSMIC Panel applet when cargo is available" ON)
 
 if(NOT BUILD_GUI_ONLY AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "System installation prefix" FORCE)
@@ -140,6 +141,7 @@ if(NOT BUILD_GUI_ONLY)
     target_link_libraries(tpm-pin-ctl PRIVATE
         tpmpin_common
         ${PAM_LIB}
+        ${CMAKE_DL_LIBS}
     )
     if(CRYPT_INCLUDE_DIR AND CRYPT_LIB)
         target_compile_definitions(tpm-pin-ctl PRIVATE HAVE_LIBCRYPT=1)
@@ -244,6 +246,31 @@ install(FILES gui/icons/hicolor/symbolic/apps/io.github.securepin.Settings-symbo
 install(FILES gui/io.github.securepin.Settings.metainfo.xml
     DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo
 )
+
+if(BUILD_COSMIC_APPLET AND NOT BUILD_GUI_ONLY)
+    find_program(CARGO_CMD cargo PATHS "$ENV{HOME}/.cargo/bin")
+    if(CARGO_CMD)
+        message(STATUS "Building native COSMIC Panel applet with cargo: ${CARGO_CMD}")
+        set(COSMIC_APPLET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cosmic-applet")
+        set(COSMIC_APPLET_TARGET_DIR "${CMAKE_BINARY_DIR}/cosmic-applet-target")
+        set(COSMIC_APPLET_BIN "${COSMIC_APPLET_TARGET_DIR}/release/tpm-pin-cosmic-applet")
+        add_custom_target(tpm-pin-cosmic-applet ALL
+            COMMAND "${CARGO_CMD}" build --release
+                --manifest-path "${COSMIC_APPLET_DIR}/Cargo.toml"
+                --target-dir "${COSMIC_APPLET_TARGET_DIR}"
+            WORKING_DIRECTORY "${COSMIC_APPLET_DIR}"
+            COMMENT "Building COSMIC Panel applet (tpm-pin-cosmic-applet)"
+        )
+        install(PROGRAMS "${COSMIC_APPLET_BIN}"
+            DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+        install(FILES "${COSMIC_APPLET_DIR}/data/io.github.securepin.CosmicApplet.desktop"
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+        )
+    else()
+        message(STATUS "cargo not found; skipping optional COSMIC Panel applet build")
+    endif()
+endif()
 
 if(NOT BUILD_GUI_ONLY)
     set(CPACK_PACKAGE_NAME "tpm-pin")

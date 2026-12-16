@@ -1352,3 +1352,210 @@ bool pam_manager_disable_ex(bool uninstall_mode, char *err_buf, size_t err_len) 
 bool pam_manager_disable(char *err_buf, size_t err_len) {
     return pam_manager_disable_ex(false, err_buf, err_len);
 }
+
+static bool line_is_sufficient_or_end(const char *line) {
+    if (is_sufficient_or_done_rule(line)) return true;
+    const char *ctl = pam_control_field(line);
+    if (!ctl || *ctl != '[') return false;
+    const char *end = strchr(ctl, ']');
+    if (!end) return false;
+    for (const char *p = ctl + 1; p < end; ) {
+        while (p < end && (*p == ' ' || *p == '\t')) p++;
+        const char *tok = p;
+        while (p < end && *p != ' ' && *p != '\t') p++;
+        if ((size_t)(p - tok) == 11 && strncmp(tok, "success=end", 11) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pam_manager_audit_file(const char *filepath, bool check_password_hook, pam_audit_result_t *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!filepath) return false;
+
+    snprintf(out->auth_file, sizeof(out->auth_file), "%s", filepath);
+
+    char resolved[4096];
+    const char *target = filepath;
+    if (realpath(filepath, resolved)) {
+        target = resolved;
+    }
+
+    FILE *f = fopen(target, "re");
+    if (!f) {
+        snprintf(out->detail, sizeof(out->detail), "Unable to read %s.", filepath);
+        return false;
+    }
+
+    char *auth_lines[PAM_FILE_MAX_LINES];
+    size_t auth_count = 0;
+    int tpm_idx = -1;
+    int unix_idx = -1;
+    int deny_idx = -1;
+    bool has_pwd_hook = false;
+
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        if (is_auth_rule_line(line)) {
+            if (auth_count < PAM_FILE_MAX_LINES) {
+                auth_lines[auth_count] = strdup(line);
+                if (auth_lines[auth_count]) {
+                    if (tpm_idx < 0 && strstr(line, "pam_tpm_pin.so")) {
+                        tpm_idx = (int)auth_count;
+                    }
+                    if (unix_idx < 0 && strstr(line, "pam_unix.so")) {
+                        unix_idx = (int)auth_count;
+                    }
+                    if (deny_idx < 0 && strstr(line, "pam_deny.so")) {
+                        deny_idx = (int)auth_count;
+                    }
+                    auth_count++;
+                }
+            }
+        } else if (is_pam_type_line(line, "password") && strstr(line, "pam_tpm_pin.so")) {
+            has_pwd_hook = true;
+        }
+    }
+    fclose(f);
+
+    out->has_password_hook = has_pwd_hook;
+
+    if (tpm_idx < 0) {
+        free_lines(auth_lines, auth_count);
+        snprintf(out->detail, sizeof(out->detail), "pam_tpm_pin.so is not configured in %s.", filepath);
+        return true;
+    }
+
+    out->active = true;
+    out->found_in_auth = true;
+    out->before_pam_unix = (unix_idx < 0 || tpm_idx < unix_idx);
+
+    const char *tpm_line = auth_lines[tpm_idx];
+    out->has_open_err_ignore = (strstr(tpm_line, "open_err=ignore") != NULL);
+
+    int tpm_jump = pam_control_jump(tpm_line, "success");
+    bool tpm_done = line_is_sufficient_or_end(tpm_line);
+
+    if (unix_idx < 0) {
+        out->jump_offset_ok = (tpm_done || tpm_jump > 0);
+    } else {
+        const char *unix_line = auth_lines[unix_idx];
+        int unix_jump = pam_control_jump(unix_line, "success");
+        bool unix_done = line_is_sufficient_or_end(unix_line);
+
+        if (unix_jump > 0) {
+            int tpm_target = tpm_idx + 1 + tpm_jump;
+            int unix_target = unix_idx + 1 + unix_jump;
+            out->jump_offset_ok = (tpm_jump > 0 && tpm_target == unix_target);
+        } else if (unix_done) {
+            int tpm_target = tpm_idx + 1 + tpm_jump;
+            out->jump_offset_ok = tpm_done || (tpm_jump > 0 && deny_idx > unix_idx && tpm_target > deny_idx);
+        } else {
+            int tpm_target = tpm_idx + 1 + tpm_jump;
+            out->jump_offset_ok = tpm_done || (tpm_jump > 0 && tpm_target >= unix_idx + 1);
+        }
+    }
+
+    free_lines(auth_lines, auth_count);
+
+    if (!out->before_pam_unix) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "pam_tpm_pin.so appears AFTER pam_unix.so in %s; password prompt will run first.", filepath);
+    } else if (!out->has_open_err_ignore) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "pam_tpm_pin.so rule in %s lacks open_err=ignore (risk of lockout if module fails to open).", filepath);
+    } else if (!out->jump_offset_ok) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "pam_tpm_pin.so relative jump offset in %s does not match pam_unix.so success target.", filepath);
+    } else if (check_password_hook && !out->has_password_hook) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "Auth rule valid in %s, but passive password sync hook (-password optional pam_tpm_pin.so) is missing.", filepath);
+    } else {
+        snprintf(out->detail, sizeof(out->detail),
+                 "PAM auth ordering, open_err=ignore, and jump offsets verified in %s", filepath);
+    }
+
+    return true;
+}
+
+static bool file_has_arch_keyring_hooks(const char *filepath) {
+    FILE *f = fopen(filepath, "re");
+    if (!f) return false;
+    bool has_auth = false;
+    bool has_session = false;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#') continue;
+        bool has_mod = (strstr(line, "pam_gnome_keyring.so") != NULL ||
+                        strstr(line, "pam_kwallet5.so") != NULL ||
+                        strstr(line, "pam_kwallet6.so") != NULL);
+        if (!has_mod) continue;
+        if (is_pam_type_line(line, "auth")) has_auth = true;
+        if (is_pam_type_line(line, "session")) has_session = true;
+    }
+    fclose(f);
+    return has_auth && has_session;
+}
+
+bool pam_manager_audit(const tpm_pin_config_t *cfg, pam_audit_result_t *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+
+    linux_distro_t distro = pam_manager_detect_distro();
+    const char *auth_path = NULL;
+    const char *pwd_path = NULL;
+
+    if (distro == DISTRO_DEBIAN_UBUNTU || distro == DISTRO_OPENSUSE) {
+        auth_path = "/etc/pam.d/common-auth";
+        pwd_path = "/etc/pam.d/common-password";
+    } else if (distro == DISTRO_FEDORA_RHEL) {
+        auth_path = "/etc/pam.d/system-auth";
+        pwd_path = "/etc/pam.d/system-auth";
+    } else {
+        auth_path = "/etc/pam.d/system-auth";
+        pwd_path = "/etc/pam.d/system-auth";
+    }
+
+    if (access(auth_path, R_OK) != 0) {
+        snprintf(out->auth_file, sizeof(out->auth_file), "%s", auth_path);
+        snprintf(out->detail, sizeof(out->detail), "PAM configuration file %s not readable.", auth_path);
+        return false;
+    }
+
+    bool same_pwd_file = (strcmp(auth_path, pwd_path) == 0);
+    if (!pam_manager_audit_file(auth_path, same_pwd_file, out)) {
+        return false;
+    }
+
+    if (!same_pwd_file && access(pwd_path, R_OK) == 0) {
+        FILE *pf = fopen(pwd_path, "re");
+        if (pf) {
+            char line[1024];
+            while (fgets(line, sizeof(line), pf)) {
+                if (is_pam_type_line(line, "password") && strstr(line, "pam_tpm_pin.so")) {
+                    out->has_password_hook = true;
+                    break;
+                }
+            }
+            fclose(pf);
+        }
+        if (out->active && !out->has_password_hook &&
+            out->before_pam_unix && out->has_open_err_ignore && out->jump_offset_ok) {
+            snprintf(out->detail, sizeof(out->detail),
+                     "Auth rule valid in %s, but passive password sync hook is missing from %s.",
+                     auth_path, pwd_path);
+        }
+    }
+
+    if (distro == DISTRO_ARCH && (!cfg || cfg->enable_keyring_unlock) &&
+        access("/etc/pam.d/system-local-login", R_OK) == 0) {
+        out->keyring_hook_checked = true;
+        out->keyring_hook_ok = file_has_arch_keyring_hooks("/etc/pam.d/system-local-login");
+    }
+
+    return true;
+}

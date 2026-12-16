@@ -13,6 +13,9 @@ BuildRequires:  pkgconfig
 BuildRequires:  openssl-devel
 BuildRequires:  pam-devel
 BuildRequires:  tpm2-tss-devel
+BuildRequires:  cargo
+BuildRequires:  libxkbcommon-devel
+BuildRequires:  wayland-devel
 Requires:       pam
 Requires:       tpm2-tss
 Requires:       python3
@@ -79,9 +82,11 @@ fi
 %doc README.md
 %{_bindir}/tpm-pin-ctl
 %{_bindir}/tpm-pin-settings
+%{_bindir}/tpm-pin-cosmic-applet
 %attr(4755,root,root) %{_libexecdir}/tpm-pin-verify
 %{_libdir}/security/pam_tpm_pin.so
 %{_datadir}/applications/io.github.securepin.Settings.desktop
+%{_datadir}/applications/io.github.securepin.CosmicApplet.desktop
 %{_datadir}/icons/hicolor/*/apps/*
 %{_datadir}/metainfo/io.github.securepin.Settings.metainfo.xml
 %{_datadir}/polkit-1/actions/io.github.securepin.policy

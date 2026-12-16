@@ -124,7 +124,7 @@ $(BUILD_DIR)/pam_tpm_pin.so: src/pam/pam_tpm_pin.c $(COMMON_OBJS) | $(BUILD_DIR)
 $(BUILD_DIR)/tpm-pin-ctl: src/cli/tpm_pin_ctl.c src/common/password_verify.c $(COMMON_OBJS) | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(CFLAGS_CRYPT) -DTPM_PIN_VERIFY_PATH=\"$(LIBEXECDIR)/tpm-pin-verify\" \
-		src/cli/tpm_pin_ctl.c src/common/password_verify.c $(COMMON_OBJS) -o $@ $(LDLIBS_CRYPTO) $(LDLIBS_PAM) $(LDLIBS_TSS2) $(LDLIBS_CRYPT)
+		src/cli/tpm_pin_ctl.c src/common/password_verify.c $(COMMON_OBJS) -o $@ $(LDLIBS_CRYPTO) $(LDLIBS_PAM) $(LDLIBS_TSS2) $(LDLIBS_CRYPT) -ldl
 
 $(BUILD_DIR)/tpm-pin-verify: src/cli/tpm_pin_verify.c $(COMMON_OBJS) | $(BUILD_DIR)
 	@mkdir -p $(dir $@)

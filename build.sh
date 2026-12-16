@@ -121,6 +121,7 @@ if command -v cmake >/dev/null 2>&1; then
     cmake -B "$BUILD_DIR" -S "$ROOT_DIR" \
         -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+        -DBUILD_COSMIC_APPLET=ON \
         -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
     echo "Building project (${JOBS} jobs)..."
@@ -172,6 +173,7 @@ if [ "$DO_PACKAGE" = true ]; then
             --exclude='./release-assets' \
             --exclude='./flatpak-repo' \
             --exclude='./.flatpak-builder' \
+            --exclude='./cosmic-applet/target' \
             --transform="s,^\.,tpm-pin-${VERSION}," \
             -czf "$DIST_DIR/tpm-pin-${VERSION}.tar.gz" -C "$ROOT_DIR" .
     fi
@@ -195,12 +197,20 @@ if [ "$DO_PACKAGE" = true ]; then
                     --exclude='./release-assets' \
                     --exclude='./flatpak-repo' \
                     --exclude='./.flatpak-builder' \
+                    --exclude='./cosmic-applet/target' \
                     --exclude='*.pkg.tar*' \
                     --transform="s,^\.,tpm-pin-${VERSION}," \
                     -czf "$ARCH_TMP/tpm-pin-${VERSION}.tar.gz" -C "$ROOT_DIR" .
                 cp packaging/arch/PKGBUILD packaging/arch/tpm-pin.install "$ARCH_TMP/"
                 sed -i "s/^pkgver=.*/pkgver=${VERSION}/" "$ARCH_TMP/PKGBUILD"
-                (cd "$ARCH_TMP" && PKGEXT='.pkg.tar.zst' makepkg -f --noconfirm)
+                MAKEPKG_ARGS=(-f --noconfirm)
+                if ! pacman -T cargo >/dev/null 2>&1 && \
+                   { command -v cargo >/dev/null 2>&1 || [ -x "$HOME/.cargo/bin/cargo" ]; } && \
+                   pacman -T cmake gcc pkgconf libxkbcommon wayland glibc pam tpm2-tss openssl polkit python python-gobject gtk4 libadwaita >/dev/null 2>&1; then
+                    echo "Using rustup cargo from PATH ($HOME/.cargo/bin) for makepkg..."
+                    MAKEPKG_ARGS+=(-d)
+                fi
+                (cd "$ARCH_TMP" && PKGEXT='.pkg.tar.zst' makepkg "${MAKEPKG_ARGS[@]}")
                 for pkgf in "$ARCH_TMP"/tpm-pin-"${VERSION}"-*.pkg.tar*; do
                     [ -f "$pkgf" ] && cp "$pkgf" "$DIST_DIR/"
                 done

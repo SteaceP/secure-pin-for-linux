@@ -991,6 +991,214 @@ bool tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated) {
     return ok;
 }
 
+#define SYSFS_PCR7_SHA256_PATH "/sys/class/tpm/tpm0/pcr-sha256/7"
+
+bool tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_populated,
+                                            char *hex_prefix_out, size_t prefix_sz) {
+    if (out_populated) *out_populated = false;
+    if (hex_prefix_out && prefix_sz > 0) hex_prefix_out[0] = '\0';
+    if (!sysfs_path || sysfs_path[0] == '\0') return false;
+
+    int fd = open(sysfs_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
+
+    char buf[160] = {0};
+    size_t total = 0;
+    while (total + 1 < sizeof(buf)) {
+        ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    /* Strip trailing whitespace */
+    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r' ||
+                         buf[total - 1] == ' ' || buf[total - 1] == '\t')) {
+        buf[--total] = '\0';
+    }
+
+    if (total < 64) return false;
+
+    bool nonzero = false;
+    for (size_t i = 0; i < total; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        bool is_hex = ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+        if (!is_hex) return false;
+        if (c != '0') nonzero = true;
+    }
+
+    if (hex_prefix_out && prefix_sz > 1) {
+        size_t copy_len = (prefix_sz - 1 < 12) ? (prefix_sz - 1) : 12;
+        if (copy_len > total) copy_len = total;
+        for (size_t i = 0; i < copy_len; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            if (c >= 'a' && c <= 'f') c = (unsigned char)(c - 'a' + 'A');
+            hex_prefix_out[i] = (char)c;
+        }
+        hex_prefix_out[copy_len] = '\0';
+    }
+
+    if (out_populated) *out_populated = nonzero;
+    return true;
+}
+
+bool tpm_engine_is_pcr7_populated_sysfs(bool *out_populated, char *hex_prefix_out, size_t prefix_sz) {
+    return tpm_engine_is_pcr7_populated_from_file(SYSFS_PCR7_SHA256_PATH, out_populated, hex_prefix_out, prefix_sz);
+}
+
+static bool validate_srk_public_area(const TPM2B_PUBLIC *pub) {
+    if (!pub) return false;
+    const TPMA_OBJECT req_attrs =
+        TPMA_OBJECT_RESTRICTED |
+        TPMA_OBJECT_DECRYPT |
+        TPMA_OBJECT_FIXEDTPM |
+        TPMA_OBJECT_FIXEDPARENT |
+        TPMA_OBJECT_SENSITIVEDATAORIGIN |
+        TPMA_OBJECT_USERWITHAUTH;
+
+    bool sym_ok = false;
+    if (pub->publicArea.type == TPM2_ALG_ECC) {
+        const TPMT_SYM_DEF_OBJECT *sym = &pub->publicArea.parameters.eccDetail.symmetric;
+        sym_ok = (sym->algorithm == TPM2_ALG_AES &&
+                  sym->keyBits.aes == 128 &&
+                  sym->mode.aes == TPM2_ALG_CFB);
+    } else if (pub->publicArea.type == TPM2_ALG_RSA) {
+        const TPMT_SYM_DEF_OBJECT *sym = &pub->publicArea.parameters.rsaDetail.symmetric;
+        sym_ok = (sym->algorithm == TPM2_ALG_AES &&
+                  sym->keyBits.aes == 128 &&
+                  sym->mode.aes == TPM2_ALG_CFB);
+    }
+    return sym_ok &&
+           pub->publicArea.nameAlg == TPM2_ALG_SHA256 &&
+           (pub->publicArea.objectAttributes & req_attrs) == req_attrs;
+}
+
+TSS2_RC tpm_engine_probe_persistent_srk(ESYS_CONTEXT *ctx, bool *out_present, bool *out_valid) {
+    if (out_present) *out_present = false;
+    if (out_valid) *out_valid = false;
+    if (!ctx) return TSS2_ESYS_RC_BAD_REFERENCE;
+
+    ESYS_TR pers = ESYS_TR_NONE;
+    TSS2_RC rc = Esys_TR_FromTPMPublic(
+        ctx,
+        TPM_PIN_PERSISTENT_SRK_HANDLE,
+        ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+        &pers
+    );
+    if (rc != TSS2_RC_SUCCESS || pers == ESYS_TR_NONE) {
+        return rc;
+    }
+
+    if (out_present) *out_present = true;
+
+    TPM2B_PUBLIC *pub = NULL;
+    rc = Esys_ReadPublic(ctx, pers, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &pub, NULL, NULL);
+    bool valid = (rc == TSS2_RC_SUCCESS && validate_srk_public_area(pub));
+    if (pub) Esys_Free(pub);
+    Esys_TR_Close(ctx, &pers);
+
+    if (out_valid) *out_valid = valid;
+    return rc;
+}
+
+TSS2_RC tpm_engine_probe_load_blob(ESYS_CONTEXT *ctx,
+                                   const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
+                                   bool *out_srk_persistent) {
+    if (out_srk_persistent) *out_srk_persistent = false;
+    if (!ctx || !in_priv || !in_pub) return TSS2_ESYS_RC_BAD_REFERENCE;
+
+    ESYS_TR primaryHandle = ESYS_TR_NONE;
+    bool is_persistent = false;
+
+    ESYS_TR pers = ESYS_TR_NONE;
+    TSS2_RC rc = Esys_TR_FromTPMPublic(
+        ctx,
+        TPM_PIN_PERSISTENT_SRK_HANDLE,
+        ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+        &pers
+    );
+    if (rc == TSS2_RC_SUCCESS && pers != ESYS_TR_NONE) {
+        TPM2B_PUBLIC *pub = NULL;
+        rc = Esys_ReadPublic(ctx, pers, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &pub, NULL, NULL);
+        bool valid = (rc == TSS2_RC_SUCCESS && validate_srk_public_area(pub));
+        if (pub) Esys_Free(pub);
+        if (valid) {
+            primaryHandle = pers;
+            is_persistent = true;
+        } else {
+            Esys_TR_Close(ctx, &pers);
+        }
+    }
+
+    ESYS_TR itemHandle = ESYS_TR_NONE;
+    if (is_persistent) {
+        for (int attempt = 0; attempt <= TPM_TRANSIENT_MAX_RETRIES; attempt++) {
+            itemHandle = ESYS_TR_NONE;
+            rc = Esys_Load(
+                ctx,
+                primaryHandle,
+                ESYS_TR_PASSWORD,
+                ESYS_TR_NONE,
+                ESYS_TR_NONE,
+                in_priv,
+                in_pub,
+                &itemHandle
+            );
+            if (rc == TSS2_RC_SUCCESS || !tpm_pin_rc_is_transient(rc) || attempt == TPM_TRANSIENT_MAX_RETRIES) {
+                break;
+            }
+            tpm_retry_backoff_ms(50U * (unsigned int)(attempt + 1));
+        }
+        if (rc == TSS2_RC_SUCCESS) {
+            if (out_srk_persistent) *out_srk_persistent = true;
+            Esys_FlushContext(ctx, itemHandle);
+            release_primary_storage_key(ctx, &primaryHandle, true);
+            return TSS2_RC_SUCCESS;
+        }
+        release_primary_storage_key(ctx, &primaryHandle, true);
+        is_persistent = false;
+    }
+
+    /* Fall back to transient SRK without evicting persistent handles during read-only probe */
+    rc = create_primary_storage_key(ctx, &primaryHandle);
+    if (rc != TSS2_RC_SUCCESS) {
+        return rc;
+    }
+    for (int attempt = 0; attempt <= TPM_TRANSIENT_MAX_RETRIES; attempt++) {
+        itemHandle = ESYS_TR_NONE;
+        rc = Esys_Load(
+            ctx,
+            primaryHandle,
+            ESYS_TR_PASSWORD,
+            ESYS_TR_NONE,
+            ESYS_TR_NONE,
+            in_priv,
+            in_pub,
+            &itemHandle
+        );
+        if (rc == TSS2_RC_SUCCESS || !tpm_pin_rc_is_transient(rc) || attempt == TPM_TRANSIENT_MAX_RETRIES) {
+            break;
+        }
+        tpm_retry_backoff_ms(50U * (unsigned int)(attempt + 1));
+    }
+    if (rc == TSS2_RC_SUCCESS && itemHandle != ESYS_TR_NONE) {
+        Esys_FlushContext(ctx, itemHandle);
+    }
+    release_primary_storage_key(ctx, &primaryHandle, false);
+    return rc;
+}
+
 TSS2_RC tpm_engine_get_status(ESYS_CONTEXT *ctx, tpm_pin_status_t *status) {
     if (!ctx || !status) return TSS2_ESYS_RC_BAD_REFERENCE;
 

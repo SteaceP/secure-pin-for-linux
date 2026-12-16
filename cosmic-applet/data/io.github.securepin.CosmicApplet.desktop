@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Secure PIN
+Comment=TPM 2.0 PIN status, health diagnostics, and quick actions for COSMIC Panel
+Type=Application
+Exec=tpm-pin-cosmic-applet
+Terminal=false
+Icon=io.github.securepin.Settings-symbolic
+Categories=COSMIC;
+Keywords=COSMIC;Applet;TPM;PIN;Security;
+NoDisplay=true
+StartupNotify=true
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=15

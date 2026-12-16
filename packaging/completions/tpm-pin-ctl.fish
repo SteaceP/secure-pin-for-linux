@@ -22,6 +22,7 @@ complete -c tpm-pin-ctl -n "not __fish_seen_subcommand_from $tpm_pin_cmds" -s V 
 complete -c tpm-pin-ctl -n "not __fish_seen_subcommand_from $tpm_pin_cmds" -s h -l help -d "Show help"
 
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from status doctor list" -l json -d "Output JSON"
+complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from doctor" -l strict -d "Exit non-zero on warnings"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from status enroll change-pin sync-keyring verify remove doctor" -l user -r -a "(__fish_complete_users)" -d "Target username"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "not __fish_seen_subcommand_from enable disable status" -a "enable disable status"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "__fish_seen_subcommand_from disable" -l uninstall -d "Clean uninstall mode"

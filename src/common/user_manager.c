@@ -1169,6 +1169,14 @@ bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_sta
                  "Active (AES-128-CFB parameter transit encryption)");
     }
 
+    if (!status->pcr7_checked && cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
+        bool sysfs_pop = false;
+        if (tpm_engine_is_pcr7_populated_sysfs(&sysfs_pop, NULL, 0)) {
+            status->pcr7_checked = true;
+            status->pcr7_populated = sysfs_pop;
+        }
+    }
+
     uint32_t user_fails = status->is_enrolled ? tpm_pin_get_user_failed_tries(uid, cfg) : 0;
     uint32_t limit = (cfg->da_max_tries > 0) ? cfg->da_max_tries : 5;
     if (!status->tpm_accessible) {
@@ -1185,5 +1193,170 @@ bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_sta
         }
     }
 
+    return true;
+}
+
+bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blob_audit_t *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+
+    tpm_pin_config_t local_cfg;
+    if (!cfg) {
+        tpm_pin_config_load(NULL, &local_cfg);
+        cfg = &local_cfg;
+    }
+
+    bool sys_dir = is_system_data_dir(cfg);
+    char dir_path[512];
+    char blob_path[512];
+    char meta_path[512];
+    get_user_dir_path(uid, cfg, dir_path, sizeof(dir_path));
+    get_user_blob_path(uid, cfg, blob_path, sizeof(blob_path));
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+
+    struct stat dst;
+    if (lstat(dir_path, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        snprintf(out->detail, sizeof(out->detail), "User credential directory %.160s missing or not a directory.", dir_path);
+        return false;
+    }
+    bool dir_owner_ok = (geteuid() == 0 || sys_dir)
+                        ? (dst.st_uid == 0)
+                        : (dst.st_uid == 0 || dst.st_uid == geteuid());
+    if (!dir_owner_ok || (dst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "User directory %.140s has unsafe ownership/mode (uid %u, mode 0%o).",
+                 dir_path, (unsigned int)dst.st_uid, (unsigned int)(dst.st_mode & 0777));
+        return false;
+    }
+    out->dir_ok = true;
+
+    struct stat bst;
+    if (lstat(blob_path, &bst) != 0) {
+        snprintf(out->detail, sizeof(out->detail), "Sealed blob %.160s not found.", blob_path);
+        return false;
+    }
+    out->blob_exists = true;
+    bool blob_owner_ok = (geteuid() == 0 || sys_dir)
+                         ? (bst.st_uid == 0)
+                         : (bst.st_uid == 0 || bst.st_uid == geteuid());
+    if (!S_ISREG(bst.st_mode) || bst.st_nlink != 1 || !blob_owner_ok || (bst.st_mode & 0077) != 0) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "Sealed blob %.120s has unsafe ownership/permissions (uid %u, mode 0%o; expected 0600 root:root).",
+                 blob_path, (unsigned int)bst.st_uid, (unsigned int)(bst.st_mode & 0777));
+        return false;
+    }
+    out->blob_perms_ok = true;
+
+    struct stat mst;
+    if (lstat(meta_path, &mst) == 0) {
+        out->meta_exists = true;
+        bool meta_owner_ok = (geteuid() == 0 || sys_dir)
+                             ? (mst.st_uid == 0)
+                             : (mst.st_uid == 0 || mst.st_uid == geteuid());
+        if (S_ISREG(mst.st_mode) && mst.st_nlink == 1 && meta_owner_ok &&
+            (mst.st_mode & (S_IWGRP | S_IWOTH)) == 0) {
+            out->meta_perms_ok = true;
+        }
+        uint32_t mflags = 0;
+        out->meta_format_ok = read_meta_flags(meta_path, sys_dir, &mflags);
+    }
+
+    FILE *f = open_regular_file_ro(blob_path, sys_dir);
+    if (!f) {
+        if (geteuid() != 0 && errno == EACCES) {
+            out->blob_format_ok = true;
+            snprintf(out->detail, sizeof(out->detail),
+                     "sealed.blob is root-only (mode 0600); run as administrator for live TPM load check.");
+            return out->meta_exists ? (out->meta_perms_ok && out->meta_format_ok) : true;
+        }
+        snprintf(out->detail, sizeof(out->detail), "Unable to open %.160s for integrity verification.", blob_path);
+        return false;
+    }
+
+    tpm_sealed_header_t hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+        hdr.magic != TPM_PIN_MAGIC ||
+        hdr.version != TPM_PIN_VERSION) {
+        fclose(f);
+        snprintf(out->detail, sizeof(out->detail), "Invalid sealed blob header magic or version.");
+        return false;
+    }
+
+    size_t magic_len = strlen(TPM_PIN_VERIFY_TOKEN_MAGIC) + 1;
+    off_t expected_sz = (off_t)sizeof(hdr) + (off_t)hdr.tpm_priv_size +
+                      (off_t)hdr.tpm_pub_size + (off_t)hdr.enc_payload_size;
+    if (hdr.enc_payload_size < magic_len || hdr.enc_payload_size > 4096 ||
+        hdr.tpm_priv_size == 0 || hdr.tpm_priv_size > sizeof(TPM2B_PRIVATE) + 64 ||
+        hdr.tpm_pub_size == 0 || hdr.tpm_pub_size > sizeof(TPM2B_PUBLIC) + 64 ||
+        bst.st_size != expected_sz) {
+        fclose(f);
+        snprintf(out->detail, sizeof(out->detail),
+                 "Sealed blob size mismatch or truncated payload (got %lld bytes, expected %lld).",
+                 (long long)bst.st_size, (long long)expected_sz);
+        return false;
+    }
+
+    uint8_t priv_buf[sizeof(TPM2B_PRIVATE) + 64];
+    uint8_t pub_buf[sizeof(TPM2B_PUBLIC) + 64];
+    if (fread(priv_buf, 1, hdr.tpm_priv_size, f) != hdr.tpm_priv_size ||
+        fread(pub_buf, 1, hdr.tpm_pub_size, f) != hdr.tpm_pub_size) {
+        tpm_pin_zero(priv_buf, sizeof(priv_buf));
+        tpm_pin_zero(pub_buf, sizeof(pub_buf));
+        fclose(f);
+        snprintf(out->detail, sizeof(out->detail), "Truncated TPM object inside sealed.blob.");
+        return false;
+    }
+    fclose(f);
+
+    TPM2B_PRIVATE priv;
+    TPM2B_PUBLIC pub;
+    memset(&priv, 0, sizeof(priv));
+    memset(&pub, 0, sizeof(pub));
+    size_t priv_off = 0;
+    size_t pub_off = 0;
+    TSS2_RC mu_rc1 = Tss2_MU_TPM2B_PRIVATE_Unmarshal(priv_buf, hdr.tpm_priv_size, &priv_off, &priv);
+    TSS2_RC mu_rc2 = Tss2_MU_TPM2B_PUBLIC_Unmarshal(pub_buf, hdr.tpm_pub_size, &pub_off, &pub);
+    tpm_pin_zero(priv_buf, sizeof(priv_buf));
+    tpm_pin_zero(pub_buf, sizeof(pub_buf));
+    if (mu_rc1 != TSS2_RC_SUCCESS || priv_off != hdr.tpm_priv_size ||
+        mu_rc2 != TSS2_RC_SUCCESS || pub_off != hdr.tpm_pub_size) {
+        tpm_pin_zero(&priv, sizeof(priv));
+        tpm_pin_zero(&pub, sizeof(pub));
+        snprintf(out->detail, sizeof(out->detail), "Failed to unmarshal TPM2B objects from sealed.blob.");
+        return false;
+    }
+    out->blob_format_ok = true;
+
+    ESYS_CONTEXT *esys = NULL;
+    TSS2_RC rc = tpm_engine_init(cfg->tcti_name, &esys);
+    if (rc == TSS2_RC_SUCCESS && esys) {
+        out->tpm_load_checked = true;
+        rc = tpm_engine_probe_load_blob(esys, &priv, &pub, &out->srk_persistent);
+        out->tpm_load_rc = (uint32_t)rc;
+        out->tpm_load_ok = (rc == TSS2_RC_SUCCESS);
+        tpm_engine_destroy(&esys);
+    }
+
+    tpm_pin_zero(&priv, sizeof(priv));
+    tpm_pin_zero(&pub, sizeof(pub));
+
+    if (out->meta_exists && (!out->meta_perms_ok || !out->meta_format_ok)) {
+        snprintf(out->detail, sizeof(out->detail), "sealed.meta has invalid permissions or header.");
+        return false;
+    }
+    if (out->tpm_load_checked && !out->tpm_load_ok) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "TPM failed to load sealed key object (RC: 0x%x); SRK mismatch or corrupted blob.",
+                 out->tpm_load_rc);
+        return false;
+    }
+
+    if (out->tpm_load_checked) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "sealed.blob (0600) verified and loaded on TPM (%s SRK).",
+                 out->srk_persistent ? "persistent 0x81005450" : "transient");
+    } else {
+        snprintf(out->detail, sizeof(out->detail), "sealed.blob (0600) structure verified.");
+    }
     return true;
 }
