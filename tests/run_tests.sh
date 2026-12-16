@@ -86,7 +86,8 @@ for key, val in mod.DIAG_HELP_TEXTS.items():
     assert isinstance(body, str) and len(body.strip()) >= 40, f"Short diag body for {key}"
     _validate_wiki_target(key, wiki_path)
 
-if mod.Gtk.init_check():
+if mod.Gtk.init_check() and mod.Gdk.Display.get_default() is not None:
+    mod.Adw.init()
     for widget in (
         mod.Adw.ActionRow(),
         mod.Adw.SwitchRow(),
@@ -97,6 +98,9 @@ if mod.Gtk.init_check():
     grp = mod.Adw.PreferencesGroup()
     mod.attach_group_info(grp, "grp_status")
     mod._make_action_button_row([mod.Gtk.Button(label="Test")])
+    print("GUI widget smoke tests: PASSED")
+else:
+    print("GUI widget smoke tests: SKIPPED (no display available)")
 
 with tempfile.TemporaryDirectory() as tmp:
     sys_dir = os.path.join(tmp, "sys")

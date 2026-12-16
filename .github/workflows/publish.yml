@@ -95,10 +95,12 @@ jobs:
             swtpm-tools \
             python3 \
             python3-gi \
-            gir1.2-adw-1
+            gir1.2-adw-1 \
+            xvfb \
+            xauth
 
       - name: Run Test Suite with swtpm
-        run: ./tests/run_tests.sh
+        run: xvfb-run -a env GSK_RENDERER=cairo ./tests/run_tests.sh
 
   build-linux-packages:
     name: Build Linux Packages (DEB, RPM, TGZ)
