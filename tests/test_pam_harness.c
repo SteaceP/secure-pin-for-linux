@@ -4,6 +4,8 @@
 #include <string.h>
 #include <assert.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
 #include <sys/stat.h>
 
 #include <security/pam_appl.h>
@@ -189,6 +191,23 @@ static bool test_config_serialization(void) {
     if (loaded.da_max_tries != 5) return false;
     if (loaded.da_recovery_time != 600) return false;
     if (loaded.da_lockout_recovery != 86400) return false;
+
+    /* Symlinked config path must be rejected (defaults kept) */
+    char tmp_link[256];
+    snprintf(tmp_link, sizeof(tmp_link), "/tmp/test_tpm_pin_config_link_%d.conf", (int)getpid());
+    unlink(tmp_link);
+    cf = fopen(tmp_conf, "w");
+    if (!cf) return false;
+    fprintf(cf, "min_length = 12\nbind_pcr7 = true\n");
+    fclose(cf);
+    if (symlink(tmp_conf, tmp_link) != 0) {
+        unlink(tmp_conf);
+        return false;
+    }
+    bool ok_symlink = tpm_pin_config_load(tmp_link, &loaded);
+    unlink(tmp_link);
+    unlink(tmp_conf);
+    if (!ok_symlink || loaded.min_length != 4 || loaded.bind_pcr7 != false) return false;
 
     return true;
 }
@@ -865,6 +884,22 @@ static bool test_pam_service_allowlist(void) {
     if (tpm_pin_is_service_enabled("polkit", false, &cfg)) return false;
     if (tpm_pin_is_service_enabled("pkexec", false, &cfg)) return false;
 
+    /* Elevation services must never unseal keyring passwords; login/lockscreen services do */
+    if (tpm_pin_service_uses_keyring(NULL)) return false;
+    if (tpm_pin_service_uses_keyring("")) return false;
+    if (tpm_pin_service_uses_keyring("sudo")) return false;
+    if (tpm_pin_service_uses_keyring("su")) return false;
+    if (tpm_pin_service_uses_keyring("doas")) return false;
+    if (tpm_pin_service_uses_keyring("polkit-1")) return false;
+    if (tpm_pin_service_uses_keyring("pkexec")) return false;
+    if (tpm_pin_service_uses_keyring("run0")) return false;
+    if (tpm_pin_service_uses_keyring("systemd-run0")) return false;
+    if (!tpm_pin_service_uses_keyring("login")) return false;
+    if (!tpm_pin_service_uses_keyring("greetd")) return false;
+    if (!tpm_pin_service_uses_keyring("sddm")) return false;
+    if (!tpm_pin_service_uses_keyring("gdm-password")) return false;
+    if (!tpm_pin_service_uses_keyring("cosmic-greeter")) return false;
+
     return true;
 }
 
@@ -1319,6 +1354,46 @@ static bool test_tpm_stale_and_sync_keyring(void) {
         return false;
     }
     if (!tpm_pin_get_user_status(uid, &verify_cfg, &st) || !st.is_locked_out || st.failed_tries < 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Clock-rollback fail-closed check: future mtime on sealed.meta must remain locked out */
+    char meta_path[512];
+    snprintf(meta_path, sizeof(meta_path), "%s/%u/sealed.meta", verify_cfg.data_dir, (unsigned int)uid);
+    time_t now = time(NULL);
+    struct timespec future_times[2] = {
+        { .tv_sec = now + 300, .tv_nsec = 0 },
+        { .tv_sec = now + 300, .tv_nsec = 0 }
+    };
+    if (utimensat(AT_FDCWD, meta_path, future_times, AT_SYMLINK_NOFOLLOW) != 0 ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 2 ||
+        tpm_pin_verify_user(uid, "6194", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc)) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Leaky-bucket cooldown decay: backdate sealed.meta by 650s (> 600s da_recovery_time) -> 1 try decayed */
+    struct timespec past_times[2] = {
+        { .tv_sec = now - 650, .tv_nsec = 0 },
+        { .tv_sec = now - 650, .tv_nsec = 0 }
+    };
+    if (utimensat(AT_FDCWD, meta_path, past_times, AT_SYMLINK_NOFOLLOW) != 0 ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 1 ||
+        !tpm_pin_verify_user(uid, "6194", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        strcmp(unsealed, "NewPwd2!") != 0 ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Re-trigger lockout to verify explicit counter reset still clears lockout */
+    if (tpm_pin_verify_user(uid, "9999", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        tpm_pin_verify_user(uid, "8888", &verify_cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        tpm_pin_get_user_failed_tries(uid, &verify_cfg) != 2) {
         tpm_pin_remove_user(uid, &cfg);
         rmdir(cfg.data_dir);
         return false;

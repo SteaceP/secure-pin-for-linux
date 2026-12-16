@@ -355,8 +355,22 @@ static TSS2_RC acquire_primary_storage_key(ESYS_CONTEXT *ctx, ESYS_TR *primaryHa
     if (rc == TSS2_RC_SUCCESS && pers != ESYS_TR_NONE) {
         TPM2B_PUBLIC *pub = NULL;
         rc = Esys_ReadPublic(ctx, pers, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &pub, NULL, NULL);
+        bool sym_ok = false;
+        if (rc == TSS2_RC_SUCCESS && pub != NULL) {
+            if (pub->publicArea.type == TPM2_ALG_ECC) {
+                const TPMT_SYM_DEF_OBJECT *sym = &pub->publicArea.parameters.eccDetail.symmetric;
+                sym_ok = (sym->algorithm == TPM2_ALG_AES &&
+                          sym->keyBits.aes == 128 &&
+                          sym->mode.aes == TPM2_ALG_CFB);
+            } else if (pub->publicArea.type == TPM2_ALG_RSA) {
+                const TPMT_SYM_DEF_OBJECT *sym = &pub->publicArea.parameters.rsaDetail.symmetric;
+                sym_ok = (sym->algorithm == TPM2_ALG_AES &&
+                          sym->keyBits.aes == 128 &&
+                          sym->mode.aes == TPM2_ALG_CFB);
+            }
+        }
         bool valid = (rc == TSS2_RC_SUCCESS && pub != NULL &&
-                      (pub->publicArea.type == TPM2_ALG_ECC || pub->publicArea.type == TPM2_ALG_RSA) &&
+                      sym_ok &&
                       pub->publicArea.nameAlg == TPM2_ALG_SHA256 &&
                       (pub->publicArea.objectAttributes & req_attrs) == req_attrs);
         if (pub) {

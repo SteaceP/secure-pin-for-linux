@@ -8,7 +8,9 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <tss2/tss2_mu.h>
 #include "tpm_pin.h"
 
@@ -96,7 +98,8 @@ static FILE *open_regular_file_ro(const char *path, bool system_dir) {
     return f;
 }
 
-static bool read_meta_flags(const char *meta_path, bool system_dir, uint32_t *flags_out) {
+static bool read_meta_flags_with_mtime(const char *meta_path, bool system_dir,
+                                       uint32_t *flags_out, time_t *mtime_out) {
     int mfd = open(meta_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (mfd < 0) return false;
     struct stat mst;
@@ -112,12 +115,30 @@ static bool read_meta_flags(const char *meta_path, bool system_dir, uint32_t *fl
                 meta.magic == TPM_PIN_MAGIC &&
                 meta.version == TPM_PIN_VERSION) {
                 if (flags_out) *flags_out = meta.flags;
+                if (mtime_out) *mtime_out = mst.st_mtime;
                 ok = true;
             }
         }
     }
     close(mfd);
     return ok;
+}
+
+static bool read_meta_flags(const char *meta_path, bool system_dir, uint32_t *flags_out) {
+    return read_meta_flags_with_mtime(meta_path, system_dir, flags_out, NULL);
+}
+
+static uint32_t decay_failed_tries(uint32_t raw_fails, time_t meta_mtime, uint32_t recovery_time) {
+    if (raw_fails == 0) return 0;
+    uint32_t rec = (recovery_time > 0) ? recovery_time : 600U;
+    time_t now = time(NULL);
+    if (now == (time_t)-1 || now <= meta_mtime) {
+        /* Fail closed if system clock rolled back relative to metadata mtime */
+        return raw_fails;
+    }
+    uint64_t elapsed = (uint64_t)(now - meta_mtime);
+    uint64_t decayed = elapsed / (uint64_t)rec;
+    return (decayed >= raw_fails) ? 0 : (raw_fails - (uint32_t)decayed);
 }
 
 static bool write_user_meta_flags(uid_t uid, const tpm_pin_config_t *cfg, uint32_t flags) {
@@ -185,8 +206,10 @@ uint32_t tpm_pin_get_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg) {
     char meta_path[512];
     get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
     uint32_t meta_flags = 0;
-    if (read_meta_flags(meta_path, sys_dir, &meta_flags)) {
-        return (meta_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
+    time_t meta_mtime = 0;
+    if (read_meta_flags_with_mtime(meta_path, sys_dir, &meta_flags, &meta_mtime)) {
+        uint32_t raw_fails = (meta_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
+        return decay_failed_tries(raw_fails, meta_mtime, cfg->da_recovery_time);
     }
     return 0;
 }
@@ -691,19 +714,41 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
         fclose(f);
         return false;
     }
+    int lock_fd = fcntl(fileno(f), F_DUPFD_CLOEXEC, 0);
     fclose(f);
-
-    uint8_t auth[32];
-    if (!tpm_pin_derive_auth(pin, hdr.salt, sizeof(hdr.salt), auth, sizeof(auth))) {
+    if (lock_fd < 0) {
         tpm_pin_zero(&priv, sizeof(priv));
         tpm_pin_zero(&pub, sizeof(pub));
         free(ciphertext);
         return false;
     }
 
+    uint8_t auth[32];
+    if (!tpm_pin_derive_auth(pin, hdr.salt, sizeof(hdr.salt), auth, sizeof(auth))) {
+        close(lock_fd);
+        tpm_pin_zero(&priv, sizeof(priv));
+        tpm_pin_zero(&pub, sizeof(pub));
+        free(ciphertext);
+        return false;
+    }
+
+    while (flock(lock_fd, LOCK_EX) < 0 && errno == EINTR) {}
+
     uint32_t max_user_tries = (cfg->da_max_tries > 0) ? cfg->da_max_tries : 5;
-    uint32_t cur_fails = tpm_pin_get_user_failed_tries(uid, cfg);
+    uint32_t raw_fails = 0;
+    uint32_t cur_fails = 0;
+    {
+        char meta_path[512];
+        get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+        uint32_t meta_flags = 0;
+        time_t meta_mtime = 0;
+        if (read_meta_flags_with_mtime(meta_path, sys_dir, &meta_flags, &meta_mtime)) {
+            raw_fails = (meta_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
+            cur_fails = decay_failed_tries(raw_fails, meta_mtime, cfg->da_recovery_time);
+        }
+    }
     if (cur_fails >= max_user_tries) {
+        close(lock_fd);
         tpm_pin_zero(&priv, sizeof(priv));
         tpm_pin_zero(&pub, sizeof(pub));
         tpm_pin_zero(auth, sizeof(auth));
@@ -717,6 +762,7 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
     ESYS_CONTEXT *esys = NULL;
     TSS2_RC rc = tpm_engine_init(cfg->tcti_name, &esys);
     if (rc != TSS2_RC_SUCCESS || !esys) {
+        close(lock_fd);
         tpm_pin_zero(&priv, sizeof(priv));
         tpm_pin_zero(&pub, sizeof(pub));
         tpm_pin_zero(auth, sizeof(auth));
@@ -750,14 +796,16 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
             (((rc & 0x80U) != 0U) && ((rc & 0xBFU) == (TPM2_RC_AUTH_FAIL & 0xBFU)))) {
             set_user_failed_tries(uid, cfg, cur_fails + 1);
         }
+        close(lock_fd);
         tpm_pin_zero(master_key, sizeof(master_key));
         free(ciphertext);
         return false;
     }
 
-    if (cur_fails > 0) {
+    if (raw_fails > 0) {
         set_user_failed_tries(uid, cfg, 0);
     }
+    close(lock_fd);
 
     uint8_t *plaintext = (uint8_t *)calloc(1, hdr.enc_payload_size + 1);
     if (!plaintext) {
@@ -1035,8 +1083,12 @@ bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg) {
     char meta_path[512];
     get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
     uint32_t existing_flags = 0;
-    if (read_meta_flags(meta_path, sys_dir, &existing_flags)) {
-        flags |= existing_flags;
+    time_t meta_mtime = 0;
+    if (read_meta_flags_with_mtime(meta_path, sys_dir, &existing_flags, &meta_mtime)) {
+        uint32_t raw_fails = (existing_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
+        uint32_t decayed_fails = decay_failed_tries(raw_fails, meta_mtime, cfg->da_recovery_time);
+        flags |= (existing_flags & (FLAG_PCR7_BOUND | FLAG_KEYRING_PWD_STORED | FLAG_KEYRING_PWD_STALE));
+        flags |= ((decayed_fails << META_FAIL_COUNT_SHIFT) & META_FAIL_COUNT_MASK);
     }
     flags |= FLAG_KEYRING_PWD_STALE;
 

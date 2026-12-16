@@ -6,6 +6,9 @@ fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/tpm-pin.conf >/dev/null 2>&1 || :
 fi
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+fi
 if [ -d /var/lib/tpm-pin ]; then
     find /var/lib/tpm-pin -maxdepth 2 -type d -exec chown 0:0 {} + 2>/dev/null || :
 fi

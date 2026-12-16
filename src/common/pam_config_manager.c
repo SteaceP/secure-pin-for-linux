@@ -979,6 +979,7 @@ static bool configure_polkit_and_udev_overrides(bool enable, bool uninstall_mode
                    "DeviceAllow=/dev/tpmrm0 rw\n"
                    "DeviceAllow=/dev/tpm0 rw\n"
                    "DeviceAllow=char-tpm rw\n"
+                   "ReadWritePaths=-/var/lib/tpm-pin\n"
                    "StandardError=journal\n");
         bool write_ok = (!ferror(f) && fchmod(dfd, 0644) == 0 && fflush(f) == 0 && fsync(dfd) == 0);
         if (fclose(f) != 0) write_ok = false;

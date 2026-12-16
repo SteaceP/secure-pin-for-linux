@@ -34,6 +34,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.12" date="2026-12-16">
+      <description>
+        <p>Release 1.0.12: Security hardening and reliability fixes — adds ReadWritePaths=-/var/lib/tpm-pin to the Polkit systemd drop-in and runs systemctl daemon-reload in Arch/RPM scriptlets, adds leaky-bucket mtime cooldown decay and flock() serialization for per-user lockout tracking, restricts keyring unsealing to login/lockscreen PAM services and stops writing PINs into PAM_AUTHTOK, switches Settings GUI hierarchy passwords to --owner-auth-stdin/--lockout-auth-stdin, enforces O_NOFOLLOW and root-ownership checks on config loading, hardens dumpability/core dumps/umask/lstat/SRK symmetric validation, and enables Full RELRO, BIND_NOW, and non-executable stack linker flags.</p>
+      </description>
+    </release>
     <release version="1.0.11" date="2026-11-26">
       <description>
         <p>Release 1.0.11: TPM caching, hierarchy authorization, per-user attempt protection, and GTK4 multi-user management — caches a persistent TPM primary storage key (0x81005450) with transient fallback, adds ownerAuth/lockoutAuth hierarchy password support across CLI and GUI, adds a per-user software failed-attempt guard before triggering chip-wide TPM DA lockout, performs in-place keyring password syncing during pam_sm_chauthtok, adds run0 and KDE Plasma 6 (pam_kwallet6.so) support, aligns tpm-pin-verify helper search paths, adds a direct Sync Keyring button, Enrolled Users management, and gettext i18n in Settings, and removes the deprecated GNOME Shell extension.</p>

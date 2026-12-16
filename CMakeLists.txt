@@ -1,6 +1,6 @@
 
 cmake_minimum_required(VERSION 3.16)
-project(tpm-pin VERSION 1.0.11 LANGUAGES C)
+project(tpm-pin VERSION 1.0.12 LANGUAGES C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 17)
@@ -34,6 +34,7 @@ include(GNUInstallDirs)
 if(NOT BUILD_GUI_ONLY)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         add_compile_options(-Wall -Wextra -Wformat=2 -Wformat-security -Werror=format-security -fstack-protector-strong)
+        add_link_options(-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
     endif()
 
     include_directories(

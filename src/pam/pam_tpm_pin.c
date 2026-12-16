@@ -44,7 +44,7 @@ static const char *find_verify_helper(void) {
 
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         struct stat st;
-        if (stat(candidates[i], &st) == 0 &&
+        if (lstat(candidates[i], &st) == 0 &&
             S_ISREG(st.st_mode) &&
             st.st_uid == 0 &&
             (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
@@ -244,9 +244,12 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
             used_helper = true;
             pin_success = verify_via_setuid_helper(username, input, &tpm_rc);
         } else {
-            /* Never unseal keyring password into an unprivileged caller's address space */
-            char *pwd_out = is_unpriv ? NULL : unsealed_pwd;
-            size_t pwd_sz = is_unpriv ? 0 : sizeof(unsealed_pwd);
+            /* Never unseal keyring password into an unprivileged caller or elevation service */
+            bool want_keyring = (!is_unpriv &&
+                                 cfg.enable_keyring_unlock &&
+                                 tpm_pin_service_uses_keyring(service));
+            char *pwd_out = want_keyring ? unsealed_pwd : NULL;
+            size_t pwd_sz = want_keyring ? sizeof(unsealed_pwd) : 0;
             pin_success = tpm_pin_verify_user(
                 target_uid,
                 input,
@@ -279,8 +282,6 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
                     free(gkr_pwd);
                 }
             }
-        } else {
-            pam_set_item(pamh, PAM_AUTHTOK, input);
         }
         tpm_pin_zero(unsealed_pwd, sizeof(unsealed_pwd));
         tpm_pin_zero(input, strlen(input));

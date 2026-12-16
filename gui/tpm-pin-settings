@@ -21,7 +21,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, Gdk, Gio, GLib, GObject
 
 APP_ID = "io.github.securepin.Settings"
-APP_VERSION = "1.0.11"
+APP_VERSION = "1.0.12"
 
 try:
     locale.setlocale(locale.LC_ALL, "")
@@ -927,9 +927,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 "--recovery-sec", str(rec_sec),
                 "--lockout-recovery", str(lock_sec),
             ]
+            stdin_data = None
             if lockout_auth:
-                cmd += ["--lockout-auth", lockout_auth]
-            self.run_ctl_async(cmd, on_done, need_root=True)
+                cmd += ["--lockout-auth-stdin"]
+                stdin_data = f"{lockout_auth}\n"
+            self.run_ctl_async(cmd, on_done, need_root=True, input_text=stdin_data)
 
         if self.state.get("lockout_auth_set", False):
             LockoutAuthDialog(
@@ -978,9 +980,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 return GLib.SOURCE_REMOVE
 
             cmd = ["da-reset"]
+            stdin_data = None
             if lockout_auth:
-                cmd += ["--lockout-auth", lockout_auth]
-            self.run_ctl_async(cmd, on_done, need_root=True)
+                cmd += ["--lockout-auth-stdin"]
+                stdin_data = f"{lockout_auth}\n"
+            self.run_ctl_async(cmd, on_done, need_root=True, input_text=stdin_data)
 
         if self.state.get("lockout_auth_set", False):
             LockoutAuthDialog(
@@ -1405,7 +1409,8 @@ class EnrollPinDialog(Adw.Window):
         target_user = self.parent_win.state.get("user")
         cmd = ["enroll", "--user", target_user] if target_user and target_user != "unknown" else ["enroll"]
         if owner_auth:
-            cmd += ["--owner-auth", owner_auth]
+            cmd += ["--owner-auth-stdin"]
+            input_data = f"{owner_auth}\n{input_data}"
 
         def on_done(ok, msg):
             self._busy = False
@@ -1560,7 +1565,8 @@ class ChangePinDialog(Adw.Window):
         target_user = self.parent_win.state.get("user")
         cmd = ["change-pin", "--user", target_user] if target_user and target_user != "unknown" else ["change-pin"]
         if owner_auth:
-            cmd += ["--owner-auth", owner_auth]
+            cmd += ["--owner-auth-stdin"]
+            input_data = f"{owner_auth}\n{input_data}"
 
         def on_done(ok, msg):
             self._busy = False
@@ -1784,7 +1790,8 @@ class SyncKeyringDialog(Adw.Window):
         target_user = self.parent_win.state.get("user")
         cmd = ["sync-keyring", "--user", target_user] if target_user and target_user != "unknown" else ["sync-keyring"]
         if owner_auth:
-            cmd += ["--owner-auth", owner_auth]
+            cmd += ["--owner-auth-stdin"]
+            input_data = f"{owner_auth}\n{input_data}"
 
         def on_done(ok, msg):
             self._busy = False

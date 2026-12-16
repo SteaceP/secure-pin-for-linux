@@ -10,6 +10,9 @@ _common_setup() {
         udevadm control --reload >/dev/null 2>&1 || true
         udevadm trigger --action=change --subsystem-match=tpmrm >/dev/null 2>&1 || true
     fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
 }
 
 post_install() {
@@ -29,5 +32,11 @@ post_upgrade() {
 pre_remove() {
     if [ -x /usr/bin/tpm-pin-ctl ]; then
         /usr/bin/tpm-pin-ctl pam disable --uninstall >/dev/null 2>&1 || true
+    fi
+}
+
+post_remove() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
     fi
 }

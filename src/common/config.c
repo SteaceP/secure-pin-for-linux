@@ -74,9 +74,22 @@ bool tpm_pin_config_load(const char *path, tpm_pin_config_t *cfg) {
     tpm_pin_config_defaults(cfg);
 
     const char *cfg_path = path ? path : TPM_PIN_DEFAULT_CONFIG_PATH;
-    FILE *f = fopen(cfg_path, "re");
-    if (!f) {
+    int fd = open(cfg_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
         /* If config does not exist, defaults remain in effect */
+        return true;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (path == NULL && (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0))) {
+        close(fd);
+        return true;
+    }
+
+    FILE *f = fdopen(fd, "re");
+    if (!f) {
+        close(fd);
         return true;
     }
 

@@ -47,7 +47,7 @@ _tpm_pin_ctl() {
             _arguments '--json[Output JSON]' '--user[Target username]:username:_users'
             ;;
         enroll|change-pin|sync-keyring)
-            _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:' '--password[Login password]:password:' '--owner-auth[TPM Owner hierarchy password]:password:'
+            _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:' '--password[Login password]:password:' '--owner-auth[TPM Owner hierarchy password]:password:' '--owner-auth-stdin[Read TPM Owner hierarchy password from stdin]'
             ;;
         verify)
             _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:'
@@ -71,14 +71,15 @@ _tpm_pin_ctl() {
             fi
             ;;
         da-reset)
-            _arguments '--lockout-auth[TPM Lockout hierarchy password]:password:'
+            _arguments '--lockout-auth[TPM Lockout hierarchy password]:password:' '--lockout-auth-stdin[Read TPM Lockout hierarchy password from stdin]'
             ;;
         da-config)
             _arguments \
                 '--max-tries[Maximum failed attempts]:tries:' \
                 '--recovery-sec[Cooldown recovery seconds]:seconds:' \
                 '--lockout-recovery[Lockout recovery seconds]:seconds:' \
-                '--lockout-auth[TPM Lockout hierarchy password]:password:'
+                '--lockout-auth[TPM Lockout hierarchy password]:password:' \
+                '--lockout-auth-stdin[Read TPM Lockout hierarchy password from stdin]'
             ;;
         config)
             if (( CURRENT == 3 )); then

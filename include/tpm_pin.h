@@ -24,7 +24,7 @@ extern "C" {
 #define TPM_PIN_MAGIC               0x54504D50  /* "TPMP" */
 #define TPM_PIN_VERSION             2
 #ifndef TPM_PIN_APP_VERSION
-#define TPM_PIN_APP_VERSION         "1.0.11"
+#define TPM_PIN_APP_VERSION         "1.0.12"
 #endif
 
 #define TPM_PIN_SALT_LEN            32
@@ -104,6 +104,7 @@ typedef enum {
 bool tpm_pin_validate_pin(const char *pin, const tpm_pin_config_t *cfg, char *err_buf, size_t err_size);
 bool tpm_pin_is_likely_pin(const char *input, const tpm_pin_config_t *cfg);
 bool tpm_pin_is_service_enabled(const char *service, bool unprivileged_caller, const tpm_pin_config_t *cfg);
+bool tpm_pin_service_uses_keyring(const char *service);
 
 /* Crypto Functions */
 void tpm_pin_zero(void *ptr, size_t size);

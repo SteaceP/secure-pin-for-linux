@@ -258,3 +258,25 @@ bool tpm_pin_is_service_enabled(const char *service, bool unprivileged_caller, c
     /* Unknown services must NOT allow PIN by default */
     return false;
 }
+
+bool tpm_pin_service_uses_keyring(const char *service) {
+    if (!service || service[0] == '\0') return false;
+
+    /* Privilege elevation services must never unseal the login password */
+    if (strcmp(service, "sudo") == 0 ||
+        strcmp(service, "sudo-i") == 0 ||
+        strcmp(service, "su") == 0 ||
+        strcmp(service, "su-l") == 0 ||
+        strcmp(service, "doas") == 0 ||
+        strcmp(service, "polkit") == 0 ||
+        strcmp(service, "polkit-1") == 0 ||
+        strcmp(service, "policykit") == 0 ||
+        strcmp(service, "pkexec") == 0 ||
+        strncmp(service, "polkit-", 7) == 0 ||
+        strcmp(service, "run0") == 0 ||
+        strcmp(service, "systemd-run0") == 0) {
+        return false;
+    }
+
+    return true;
+}

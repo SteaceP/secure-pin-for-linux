@@ -1,4 +1,4 @@
-.TH TPM-PIN-CTL 1 "November 2026" "tpm-pin 1.0.11" "User Commands"
+.TH TPM-PIN-CTL 1 "December 2026" "tpm-pin 1.0.12" "User Commands"
 .SH NAME
 tpm-pin-ctl \- manage TPM 2.0 hardware-backed PIN authentication
 .SH SYNOPSIS
@@ -20,7 +20,7 @@ Display TPM 2.0 availability, hardware architecture, PIN enrollment state,
 PCR 7 binding, keyring status, PAM integration, active policies, and live
 hardware DA lockout counters.
 .TP
-.B enroll [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP]
+.B enroll [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
 Enroll or re-enroll a TPM-backed PIN for the target user (requires root).
 When
 .I enable_keyring_unlock
@@ -28,11 +28,11 @@ is enabled, prompts for the user's current login password, verifies it
 against the local shadow database when available, and seals it with AES-256-GCM
 under the TPM-protected master key.
 .TP
-.B change-pin [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP]
+.B change-pin [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
 Verify the user's current PIN against the TPM, preserve any previously sealed
 login password, and re-seal a new PIN (requires root).
 .TP
-.B sync-keyring [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP]
+.B sync-keyring [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
 Verify the user's current PIN and updated login password (after a password
 change) and re-seal the password into the TPM to restore desktop keyring
 auto-unlock (requires root).
@@ -62,11 +62,11 @@ Enable, disable, or inspect system PAM integration across supported Linux
 distributions (Debian/Ubuntu, Fedora/RHEL/authselect, Arch Linux, openSUSE,
 and generic PAM stacks). Enabling and disabling require root.
 .TP
-.B da-reset [\-\-lockout\-auth \fIpass\fP]
+.B da-reset [\-\-lockout\-auth \fIpass\fP | \-\-lockout\-auth\-stdin]
 Clear the TPM 2.0 Dictionary Attack lockout counter and per-user failure
 counters (requires root).
 .TP
-.B da-config \-\-max-tries \fIn\fP \-\-recovery-sec \fIs\fP [\-\-lockout-recovery \fIs\fP] [\-\-lockout\-auth \fIpass\fP]
+.B da-config \-\-max-tries \fIn\fP \-\-recovery-sec \fIs\fP [\-\-lockout-recovery \fIs\fP] [\-\-lockout\-auth \fIpass\fP | \-\-lockout\-auth\-stdin]
 Configure hardware TPM DA limits and persist them to
 .I /etc/tpm-pin/config.conf
 (requires root).

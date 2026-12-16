@@ -1,3 +1,13 @@
+tpm-pin (1.0.12-1) unstable; urgency=medium
+
+  * Add ReadWritePaths=-/var/lib/tpm-pin to Polkit systemd drop-in and reload systemd in Arch/RPM packaging.
+  * Add leaky-bucket mtime decay and flock() serialization to per-user software failed-attempt lockout tracking.
+  * Restrict PAM keyring unsealing to login/lockscreen services and stop writing PINs into PAM_AUTHTOK.
+  * Pass TPM hierarchy passwords via --owner-auth-stdin / --lockout-auth-stdin from GTK4 Settings GUI.
+  * Harden config loading (O_NOFOLLOW/root checks), dumpability/core limits, lstat helper validation, SRK symmetric checks, and RELRO/BIND_NOW/noexecstack linking.
+
+ -- Secure PIN Maintainers <steace@coderage.pro>  Wed, 16 Dec 2026 07:20:00 -0500
+
 tpm-pin (1.0.11-1) unstable; urgency=medium
 
   * Cache persistent TPM 2.0 primary storage key (0x81005450) with transient fallback.

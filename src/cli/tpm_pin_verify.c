@@ -8,6 +8,9 @@
 #include <time.h>
 #include <syslog.h>
 #include <pwd.h>
+#include <sys/stat.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include "tpm_pin.h"
 
 static void sanitize_std_fds(void) {
@@ -49,6 +52,10 @@ static bool lookup_uid_by_name(const char *username, uid_t *uid_out) {
 
 int main(int argc, char **argv) {
     sanitize_std_fds();
+    umask(0077);
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    struct rlimit rl = {0, 0};
+    (void)setrlimit(RLIMIT_CORE, &rl);
     clearenv();
     setenv("TSS2_LOG", "all+NONE", 1);
     setenv("TSS2_LOGFILE", "/dev/null", 1);

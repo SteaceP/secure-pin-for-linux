@@ -1,5 +1,5 @@
 Name:           tpm-pin
-Version:        1.0.11
+Version:        1.0.12
 Release:        1%{?dist}
 Summary:        Windows Hello-style TPM 2.0 PIN authentication for Linux
 
@@ -46,6 +46,9 @@ fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create %{_prefix}/lib/tmpfiles.d/tpm-pin.conf >/dev/null 2>&1 || :
 fi
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+fi
 if [ -d %{_sharedstatedir}/tpm-pin ]; then
     find %{_sharedstatedir}/tpm-pin -maxdepth 2 -type d -exec chown 0:0 {} + 2>/dev/null || :
 fi
@@ -61,6 +64,13 @@ if [ $1 -eq 0 ]; then
     # Package is being uninstalled, not upgraded
     if [ -x %{_bindir}/tpm-pin-ctl ]; then
         %{_bindir}/tpm-pin-ctl pam disable --uninstall >/dev/null 2>&1 || :
+    fi
+fi
+
+%postun
+if [ $1 -eq 0 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || :
     fi
 fi
 
@@ -86,6 +96,13 @@ fi
 %dir %attr(0755,root,root) %{_sysconfdir}/tpm-pin
 
 %changelog
+* Wed Dec 16 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.12-1
+- Add ReadWritePaths=-/var/lib/tpm-pin to Polkit systemd drop-in and reload systemd in Arch/RPM scriptlets
+- Add leaky-bucket mtime decay and flock() serialization to per-user lockout tracking
+- Restrict PAM keyring unsealing to login/lockscreen services and prevent PIN leakage into PAM_AUTHTOK
+- Pass TPM hierarchy passwords via --owner-auth-stdin / --lockout-auth-stdin from GUI
+- Harden config loading, dumpability/core limits, lstat helper checks, SRK symmetric validation, and RELRO/BIND_NOW/noexecstack linking
+
 * Thu Nov 26 2026 Secure PIN Maintainers <steace@coderage.pro> - 1.0.11-1
 - Cache persistent TPM 2.0 primary storage key (0x81005450) with transient fallback
 - Support TPM ownerAuth/lockoutAuth hierarchy passwords across TPM engine, CLI, and GUI

@@ -9,6 +9,8 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <pwd.h>
 #include <termios.h>
 #include <getopt.h>
@@ -282,16 +284,16 @@ static void print_usage(const char *prog) {
     printf("Secure PIN for Linux %s (TPM 2.0 Windows Hello–Style PIN)\n\n", TPM_PIN_APP_VERSION);
     printf("Usage:\n");
     printf("  %s status [--json] [--user <username>]\n", prog);
-    printf("  %s enroll [--user <username>] [--owner-auth <pass>]\n", prog);
-    printf("  %s change-pin [--user <username>] [--owner-auth <pass>]\n", prog);
-    printf("  %s sync-keyring [--user <username>] [--owner-auth <pass>]\n", prog);
+    printf("  %s enroll [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
+    printf("  %s change-pin [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
+    printf("  %s sync-keyring [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
     printf("  %s verify [--user <username>]\n", prog);
     printf("  %s remove [--user <username>]\n", prog);
     printf("  %s list [--json]\n", prog);
     printf("  %s doctor [--json] [--user <username>]\n", prog);
     printf("  %s pam <enable|disable [--uninstall]|status>\n", prog);
-    printf("  %s da-reset [--lockout-auth <pass>]\n", prog);
-    printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth <pass>]\n", prog);
+    printf("  %s da-reset [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
+    printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
     printf("  %s config list [--json]\n", prog);
     printf("  %s config get <key>\n", prog);
     printf("  %s config set <key> <value>\n", prog);
@@ -299,6 +301,10 @@ static void print_usage(const char *prog) {
 }
 
 int main(int argc, char **argv) {
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    struct rlimit rl = {0, 0};
+    (void)setrlimit(RLIMIT_CORE, &rl);
+
     if (getenv("TSS2_LOG") == NULL) {
         setenv("TSS2_LOG", "all+NONE", 0);
     }
@@ -324,6 +330,8 @@ int main(int argc, char **argv) {
     char *opt_pwd_buf = NULL;
     char *opt_owner_auth = NULL;
     char *opt_lockout_auth = NULL;
+    bool opt_owner_auth_stdin = false;
+    bool opt_lockout_auth_stdin = false;
     bool json_output = false;
     bool opt_uninstall = false;
     const char *arg_max_tries = NULL;
@@ -385,6 +393,8 @@ int main(int argc, char **argv) {
             if (opt_owner_auth) {
                 setenv("TPM_PIN_OWNER_AUTH", opt_owner_auth, 1);
             }
+        } else if (strcmp(argv[i], "--owner-auth-stdin") == 0) {
+            opt_owner_auth_stdin = true;
         } else if (strcmp(argv[i], "--lockout-auth") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Error: --lockout-auth requires an authorization password argument.\n");
@@ -401,6 +411,8 @@ int main(int argc, char **argv) {
             if (opt_lockout_auth) {
                 setenv("TPM_PIN_LOCKOUT_AUTH", opt_lockout_auth, 1);
             }
+        } else if (strcmp(argv[i], "--lockout-auth-stdin") == 0) {
+            opt_lockout_auth_stdin = true;
         } else if (strcmp(argv[i], "--max-tries") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Error: --max-tries requires a numeric argument.\n");
@@ -420,6 +432,34 @@ int main(int argc, char **argv) {
             }
             arg_lockout_recovery = argv[++i];
         }
+    }
+
+    if (opt_owner_auth_stdin && !opt_owner_auth) {
+        char *secret = read_secret("Enter TPM Owner hierarchy password: ");
+        if (!secret || secret[0] == '\0') {
+            fprintf(stderr, "Error: Failed to read non-empty TPM Owner hierarchy password from stdin.\n");
+            if (secret) {
+                tpm_pin_zero(secret, strlen(secret));
+                free(secret);
+            }
+            goto cleanup;
+        }
+        opt_owner_auth = secret;
+        setenv("TPM_PIN_OWNER_AUTH", opt_owner_auth, 1);
+    }
+
+    if (opt_lockout_auth_stdin && !opt_lockout_auth) {
+        char *secret = read_secret("Enter TPM Lockout hierarchy password: ");
+        if (!secret || secret[0] == '\0') {
+            fprintf(stderr, "Error: Failed to read non-empty TPM Lockout hierarchy password from stdin.\n");
+            if (secret) {
+                tpm_pin_zero(secret, strlen(secret));
+                free(secret);
+            }
+            goto cleanup;
+        }
+        opt_lockout_auth = secret;
+        setenv("TPM_PIN_LOCKOUT_AUTH", opt_lockout_auth, 1);
     }
 
     uid_t caller_uid = getuid();
@@ -1071,8 +1111,8 @@ int main(int argc, char **argv) {
 
         /* 4. PAM module binary */
         const char *pam_candidates[] = {
-            "/usr/lib64/security/pam_tpm_pin.so",
             "/usr/lib/security/pam_tpm_pin.so",
+            "/usr/lib64/security/pam_tpm_pin.so",
             "/usr/lib/x86_64-linux-gnu/security/pam_tpm_pin.so",
             "/usr/lib/aarch64-linux-gnu/security/pam_tpm_pin.so",
             "/lib64/security/pam_tpm_pin.so",
@@ -1145,18 +1185,45 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            const char *active_dropin = NULL;
+            if (access(etc_dropin, R_OK) == 0) {
+                active_dropin = etc_dropin;
+            } else if (access(usr_dropin, R_OK) == 0) {
+                active_dropin = usr_dropin;
+            } else if (access(lib_dropin, R_OK) == 0) {
+                active_dropin = lib_dropin;
+            }
+
             if (masked) {
                 diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in",
                          pam_active ? "warn" : "info",
                          pam_active
                          ? "Drop-in is masked by /dev/null while PAM is active; run 'sudo tpm-pin-ctl pam enable'."
                          : "Drop-in is masked while PAM integration is disabled.");
-            } else if (access(etc_dropin, R_OK) == 0) {
-                diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
-                         "Active override present at %s.", etc_dropin);
-            } else if (access(usr_dropin, R_OK) == 0 || access(lib_dropin, R_OK) == 0) {
-                diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
-                         "Packaged systemd drop-in active for polkit-agent-helper@.");
+            } else if (active_dropin) {
+                bool has_rw_paths = false;
+                FILE *df = fopen(active_dropin, "re");
+                if (df) {
+                    char dline[512];
+                    while (fgets(dline, sizeof(dline), df)) {
+                        if (strstr(dline, "ReadWritePaths") != NULL) {
+                            has_rw_paths = true;
+                            break;
+                        }
+                    }
+                    fclose(df);
+                }
+                if (!has_rw_paths) {
+                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
+                             "Drop-in at %s lacks ReadWritePaths for %s; run 'sudo tpm-pin-ctl pam enable'.",
+                             active_dropin, cfg.data_dir);
+                } else if (active_dropin == etc_dropin) {
+                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
+                             "Active override present at %s.", etc_dropin);
+                } else {
+                    diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "pass",
+                             "Packaged systemd drop-in active for polkit-agent-helper@.");
+                }
             } else {
                 diag_add(checks, &nchecks, cap, "polkit_dropin", "Polkit TPM Sandbox Drop-in", "warn",
                          "Polkit systemd drop-in not found; graphical pkexec PIN prompts may be blocked.");
