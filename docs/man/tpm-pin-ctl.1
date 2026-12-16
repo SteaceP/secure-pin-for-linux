@@ -1,144 +1,365 @@
 .TH TPM-PIN-CTL 1 "December 2026" "tpm-pin 1.0.12" "User Commands"
 .SH NAME
-tpm-pin-ctl \- manage TPM 2.0 hardware-backed PIN authentication
+tpm-pin-ctl \- command-line administration, enrollment, and diagnostics for TPM 2.0 PIN authentication
 .SH SYNOPSIS
 .B tpm-pin-ctl
 .I command
 .RI [ options ]
 .SH DESCRIPTION
 .B tpm-pin-ctl
-is the command-line administration and enrollment tool for
+is the command-line administration, enrollment, policy, and diagnostic tool for
 .BR pam_tpm_pin (8).
-It seals per-user master keys inside the system TPM 2.0 under a user PIN
-(optionally bound to UEFI Secure Boot PCR 7), optionally seals the user's
-verified login password for automatic GNOME Keyring / KWallet unlocking, and
-manages PAM integration and TPM Dictionary Attack (DA) protection.
+It provides hardware-backed Windows Hello\(enstyle PIN authentication backed by
+the system TPM 2.0 security processor.
+.PP
+At enrollment, a high-entropy 32-byte master key is sealed inside the TPM 2.0
+under a persistent Primary Storage Root Key (SRK at handle
+.BR 0x81005450 )
+and bound to an SHA-256 authorization policy derived from the user's PIN (and
+optionally UEFI Secure Boot PCR 7).
+When keyring auto-unlock is enabled, the user's verified login password is
+encrypted locally with AES-256-GCM using the TPM-sealed master key, binding
+blob metadata fields and target UID as Associated Authenticated Data (AAD).
+All TPM parameter communications use salted AES-128-CFB session parameter
+encryption to prevent SPI/LPC/MMIO bus sniffing.
 .SH COMMANDS
 .TP
 .B status [\-\-json] [\-\-user \fIusername\fP]
-Display TPM 2.0 availability, hardware architecture, PIN enrollment state,
-PCR 7 binding, keyring status, PAM integration, active policies, and live
-hardware DA lockout counters.
+Display TPM 2.0 availability, hardware architecture, bus transit encryption,
+PIN enrollment state, PCR 7 binding, desktop keyring unlock status, PAM
+integration state, configured PIN/scope policies, and live TPM Dictionary
+Attack (DA) counters. Running as root reads live hardware DA counters and
+hierarchy auth flags; unprivileged callers read metadata safely.
 .TP
-.B enroll [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
+.B enroll [\-\-user \fIusername\fP] [\-\-owner\-auth\-stdin]
 Enroll or re-enroll a TPM-backed PIN for the target user (requires root).
 When
 .I enable_keyring_unlock
-is enabled, prompts for the user's current login password, verifies it
-against the local shadow database when available, and seals it with AES-256-GCM
-under the TPM-protected master key.
+is true, prompts securely for the user's current login password, verifies it
+against local shadow credentials (when available), and seals it with
+AES-256-GCM under the TPM-protected master key. Pass
+.B \-\-owner\-auth\-stdin
+if the TPM Owner hierarchy has a password set.
 .TP
-.B change-pin [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
-Verify the user's current PIN against the TPM, preserve any previously sealed
-login password, and re-seal a new PIN (requires root).
+.B change-pin [\-\-user \fIusername\fP] [\-\-owner\-auth\-stdin]
+Verify the user's current PIN against the TPM 2.0 hardware, preserve any
+previously sealed login password without requiring the user to re-enter it,
+and re-seal the master key under a new PIN (requires root).
 .TP
-.B sync-keyring [\-\-user \fIusername\fP] [\-\-owner\-auth \fIpass\fP | \-\-owner\-auth\-stdin]
-Verify the user's current PIN and updated login password (after a password
-change) and re-seal the password into the TPM to restore desktop keyring
+.B sync-keyring [\-\-user \fIusername\fP] [\-\-owner\-auth\-stdin]
+Verify the user's current PIN and updated login password (for example, after a
+standard
+.BR passwd (1)
+update flagged the keyring as stale via
+.BR pam_sm_chauthtok (3)),
+and re-seal the new login password into the TPM to restore desktop keyring
 auto-unlock (requires root).
 .TP
 .B verify [\-\-user \fIusername\fP]
-Verify an enrolled PIN against the TPM 2.0 device and report whether any sealed
-keyring password can be unsealed.
+Test an enrolled PIN interactively (or from stdin) against the TPM 2.0
+device and report whether verification succeeded and whether any sealed keyring
+password could be unsealed. Failed attempts increment both hardware TPM and
+per-user software DA counters.
 .TP
 .B remove [\-\-user \fIusername\fP]
-Securely overwrite and remove the enrolled PIN blob for the target user
-(requires root).
+Securely overwrite and remove the enrolled PIN blob and metadata for the target
+user (requires root).
 .TP
 .B list [\-\-json]
-List enrolled users, UIDs, PCR 7 binding, and keyring auto-unlock flags.
-When invoked as root, lists all enrolled users on the system; otherwise reports
-only the calling user.
+List enrolled accounts, UIDs, PCR 7 binding status, and keyring auto-unlock
+flags. When run as root, enumerates all enrolled users under
+.IR data_dir ;
+otherwise reports only the calling user.
 .TP
 .B doctor [\-\-json] [\-\-strict] [\-\-user \fIusername\fP]
-Run deep diagnostic health checks covering TPM device status and permissions,
-per-user and hardware DA lockout state, config integrity, setuid helper
-permissions, PAM module live \fBdlopen\fP(3) and symbol checks, PAM stack
-ordering and jump offsets, Polkit policy and live systemd sandbox state,
-credential directory and sealed blob TPM load integrity, Secure Boot PCR 7,
-keyring PAM modules, and optional COSMIC Panel applet status. Exits \fB0\fP if
-no failures are detected (or \fB1\fP on any warning when \fB\-\-strict\fP is
-passed), or \fB1\fP if any check fails.
+Run 15 deep diagnostic checks across the TPM device, device node permissions,
+DA lockout counters, configuration integrity, setuid helper, PAM shared library
+(via live
+.BR dlopen (3)
+and symbol resolution), PAM stack rule ordering and jump offsets, Polkit policy
+and live
+.BR systemd (1)
+drop-in properties, credential storage permissions, sealed blob permissions and
+live SRK/TPM load (when run as root), enrollment/config sync, UEFI Secure Boot
+and SHA-256 PCR 7 measurement, TPM hierarchy authorization flags, desktop
+keyring PAM modules, and optional COSMIC Panel applet status. Prints actionable
+remediation hints (\fBremediation\fP in JSON).
+Exits \fB0\fP if all checks pass or report \fBinfo\fP, or \fB1\fP on any
+\fBfail\fP (and also on any \fBwarn\fP when \fB\-\-strict\fP is specified).
 .TP
 .B pam <enable|disable [\-\-uninstall]|status>
 Enable, disable, or inspect system PAM integration across supported Linux
-distributions (Debian/Ubuntu, Fedora/RHEL/authselect, Arch Linux, openSUSE,
-and generic PAM stacks). Enabling and disabling require root.
+distributions (Debian/Ubuntu via \fBpam-auth-update\fP, Fedora/RHEL via
+\fBauthselect\fP, Arch Linux, openSUSE, and generic PAM stacks).
+Enabling also removes legacy insecure udev rules and applies the Polkit systemd
+sandbox drop-in. Passing
+.B \-\-uninstall
+with
+.B disable
+masks package-provided overrides cleanly. Enabling and disabling require root.
 .TP
-.B da-reset [\-\-lockout\-auth \fIpass\fP | \-\-lockout\-auth\-stdin]
-Clear the TPM 2.0 Dictionary Attack lockout counter and per-user failure
-counters (requires root).
+.B da-reset [\-\-lockout\-auth\-stdin]
+Clear the hardware TPM 2.0 Dictionary Attack lockout counter
+(\fBTss2/Esys_DictionaryAttackLockReset\fP) and reset the per-user software
+anti-hammering guard (requires root). Prompts for TPM Lockout hierarchy
+authorization if set on the firmware TPM.
 .TP
-.B da-config \-\-max-tries \fIn\fP \-\-recovery-sec \fIs\fP [\-\-lockout-recovery \fIs\fP] [\-\-lockout\-auth \fIpass\fP | \-\-lockout\-auth\-stdin]
-Configure hardware TPM DA limits and persist them to
+.B da-config \-\-max\-tries \fIn\fP \-\-recovery\-sec \fIs\fP [\-\-lockout\-recovery \fIs\fP] [\-\-lockout\-auth\-stdin]
+Program hardware TPM Dictionary Attack thresholds and cooldown timers into the
+TPM chip and persist them to
 .I /etc/tpm-pin/config.conf
 (requires root).
 .TP
 .B config list [\-\-json]
-Print all active configuration keys and values.
+Display all configuration keys and active values from
+.IR /etc/tpm-pin/config.conf .
 .TP
 .B config get \fIkey\fP
 Print the current value of a single configuration key.
 .TP
 .B config set \fIkey\fP \fIvalue\fP
-Update and save a configuration key (requires root).
+Validate, update, and atomically save a configuration key (requires root).
+Changing
+.I bind_pcr7
+does not alter already-sealed blobs until you run
+.B change-pin
+or re-enroll.
 .TP
-.B \-\-version\fR, \fB\-V\fR, \fBversion\fR
+.B help\fR, \fB\-\-help\fR, \fB\-h
+Print a command summary and exit.
+.TP
+.B version\fR, \fB\-\-version\fR, \fB\-V
 Print the program version and exit.
+.SH OPTIONS
+.TP
+.B \-\-user \fIusername\fP
+Target user account. Non-root callers may only target their own account.
+When invoked under
+.BR sudo (8)
+or
+.BR pkexec (1),
+if \fB\-\-user\fP is omitted, the originating unprivileged caller UID
+(\fBPKEXEC_UID\fP / \fBSUDO_UID\fP) is targeted automatically.
+.TP
+.B \-\-json
+Emit structured JSON output (supported by \fBstatus\fP, \fBlist\fP,
+\fBdoctor\fP, and \fBconfig list\fP).
+.TP
+.B \-\-strict
+For \fBdoctor\fP, exit with status \fB1\fP if any check emits \fBwarn\fP in
+addition to \fBfail\fP, suitable for automated CI or boot health verification.
+.TP
+.B \-\-owner\-auth\-stdin
+Read the TPM Owner hierarchy password on the first line of standard input
+(before any password/PIN prompts). Preferred over \fB\-\-owner\-auth\fP.
+.TP
+.B \-\-lockout\-auth\-stdin
+Read the TPM Lockout hierarchy password on the first line of standard input.
+Preferred over \fB\-\-lockout\-auth\fP.
+.TP
+.B \-\-max\-tries \fIn\fP
+Maximum consecutive failed TPM PIN verifications allowed before Dictionary
+Attack lockout triggers (integer \fB1\-1000\fP, used with \fBda-config\fP).
+.TP
+.B \-\-recovery\-sec \fIs\fP
+Cooldown decay period in seconds for one failed attempt to recover (integer
+\fB1\-2592000\fP, used with \fBda-config\fP).
+.TP
+.B \-\-lockout\-recovery \fIs\fP
+Extended recovery delay in seconds after a lockout threshold is reached
+(integer \fB1\-2592000\fP, defaults to config value if omitted in
+\fBda-config\fP).
+.TP
+.B \-\-uninstall
+When passed to \fBpam disable\fP, removes package-installed Polkit drop-in
+overrides via masking alongside restoring PAM configuration.
+.TP
+.B \-\-owner\-auth \fIpass\fP\fR, \fB\-\-lockout\-auth \fIpass\fP\fR, \fB\-\-pin \fIpin\fP\fR, \fB\-\-password \fIpass\fP
+Deprecated command-line secret flags. Passing secrets on the command line
+exposes them briefly in process listings (\fBps\fP(1)); prefer interactive TTY
+prompts or standard input.
 .SH CONFIGURATION KEYS
 Configuration is stored in
-.IR /etc/tpm-pin/config.conf :
+.I /etc/tpm-pin/config.conf
+as root-owned mode \fB0644\fP:
 .TP
 .B digits_only
-Boolean. Restrict PINs to ASCII digits 0\-9 (default: \fBtrue\fP).
+Boolean. Restrict PINs strictly to ASCII digits \fB0\-9\fP. Standard system
+passwords containing letters or symbols bypass TPM verification cleanly if
+this is enabled (default: \fBtrue\fP).
 .TP
 .B min_length\fR, \fBmax_length
-Integer (4\-64). Minimum and maximum PIN byte length (defaults: \fB4\fP, \fB32\fP).
+Integer (\fB4\-64\fP). Minimum and maximum PIN byte length enforced during
+enrollment, PIN rotation, and PAM fast-path filtering (defaults: \fB4\fP,
+\fB32\fP). Recommended minimum is \fB6\fP when \fBdigits_only\fP is true.
 .TP
 .B disallow_simple_pins
-Boolean. Reject sequential (\fB1234\fP, \fB4321\fP) and repeating
-(\fB1212\fP, \fB123123\fP) PINs during enrollment and PIN rotation
+Boolean. Reject all-identical digits (\fB111111\fP), ascending or descending
+sequences (\fB123456\fP, \fB654321\fP), and short repeating cycles
+(\fB121212\fP, \fB123123\fP) during enrollment and PIN changes
 (default: \fBtrue\fP).
 .TP
 .B enable_login
-Boolean. Allow PIN at local display managers and console login (default: \fBtrue\fP).
+Boolean. Allow TPM PIN authentication in local display managers (GDM, SDDM,
+greetd, COSMIC Greeter, LightDM) and local console login (default: \fBtrue\fP).
 .TP
 .B enable_lockscreen
-Boolean. Allow PIN for desktop screen lockers (default: \fBtrue\fP).
+Boolean. Allow TPM PIN authentication for desktop screen lockers via the
+setuid-root \fBtpm-pin-verify\fP helper (default: \fBtrue\fP).
 .TP
 .B enable_sudo
-Boolean. Allow PIN for \fBsudo\fP, \fBdoas\fP, and \fBsu\fP (default: \fBtrue\fP).
+Boolean. Allow TPM PIN authentication for \fBsudo\fP, \fBdoas\fP, and
+\fBsu\fP in local sessions (default: \fBtrue\fP).
 .TP
 .B enable_polkit
-Boolean. Allow PIN for graphical Polkit / \fBpkexec\fP prompts (default: \fBtrue\fP).
+Boolean. Allow TPM PIN authentication for graphical Polkit /
+.BR pkexec (1)
+administrator prompts (default: \fBtrue\fP).
 .TP
 .B enable_keyring_unlock
-Boolean. Seal the login password in the TPM to auto-unlock GNOME Keyring or
-KWallet on login (default: \fBtrue\fP).
+Boolean. Prompt for and seal the user's login password in the TPM at
+enrollment so GNOME Keyring / COSMIC / KWallet unlocks automatically upon
+PIN login (default: \fBtrue\fP).
 .TP
 .B bind_pcr7
-Boolean. Seal keys to UEFI Secure Boot PCR 7 (default: \fBfalse\fP).
+Boolean. Include UEFI Secure Boot Platform Configuration Register 7
+(SHA-256) in the TPM unseal policy. If firmware certificates, Secure Boot
+state, or shim keys change, PIN unsealing fails cleanly and falls back to
+password login (default: \fBfalse\fP).
 .TP
 .B da_max_tries\fR, \fBda_recovery_time\fR, \fBda_lockout_recovery
-Integers controlling TPM hardware anti-hammering thresholds and cooldowns
-(defaults: \fB5\fP, \fB600\fP, \fB86400\fP).
+Integers controlling both the hardware TPM DA counters and the per-user
+software anti-hammering guard (defaults: \fB5\fP tries, \fB600\fP seconds,
+\fB86400\fP seconds).
 .TP
-.B tcti_name\fR, \fBdata_dir
-Optional TCTI override string and credential storage directory
+.B tcti_name
+String. Optional custom TSS2 TCTI interface name (for example
+.I swtpm:host=127.0.0.1,port=2321
+or
+.IR device:/dev/tpmrm0 ).
+Empty uses the system default hardware TPM device (default: empty).
+.TP
+.B data_dir
+String. Absolute path where per-user sealed credential directories are stored
 (default: \fI/var/lib/tpm-pin\fP).
+.SH DIAGNOSTIC CHECKS
+Running
+.B tpm-pin-ctl doctor
+evaluates up to 15 checks:
+.IP \(bu 2
+.BR tpm_device " & " tpm_device_perms :
+Presence of \fI/dev/tpmrm0\fP, manufacturer/architecture detection, mode
+\fB0660\fP root ownership, and absence of legacy insecure udev rules.
+.IP \(bu 2
+.BR tpm_da_lockout :
+Per-user software guard counter and live hardware TPM DA counters (root).
+.IP \(bu 2
+.BR config_integrity :
+Root ownership, mode \fB0644\fP, non-symlink check, and active scope sanity.
+.IP \(bu 2
+.BR tpm_verify_helper " & " pam_module :
+Setuid-root mode \fB04755\fP on \fBtpm-pin-verify\fP and live
+.BR dlopen (3)
++ required PAM symbol resolution on \fBpam_tpm_pin.so\fP.
+.IP \(bu 2
+.BR pam_integration " & " polkit_dropin :
+Ordering before \fBpam_unix.so\fP, \fBopen_err=ignore\fP presence, relative
+jump offset verification, password/keyring hooks, Polkit policy ownership, and
+live \fBsystemctl show\fP verification of \fBPrivateDevices=no\fP and
+\fBReadWritePaths\fP.
+.IP \(bu 2
+.BR data_dir_perms " & " blob_integrity :
+Root ownership of \fIdata_dir\fP and mode \fB0600\fP \fIsealed.blob\fP;
+when run as root, executes a live zero-DA-cost \fBEsys_Load\fP against
+persistent SRK \fB0x81005450\fP.
+.IP \(bu 2
+.BR enrollment_sync ", " secure_boot_pcr7 ", " tpm_hierarchy_auth ", " keyring_pam ", " cosmic_applet :
+Detects stale keyring passwords or PCR 7 policy drift, validates UEFI Secure
+Boot and live SHA-256 PCR 7 measurement via sysfs, checks firmware TPM hierarchy
+auth flags (root), detects keyring PAM modules, and reports COSMIC Panel applet
+readiness when on COSMIC DE.
+.SH ENVIRONMENT
+.TP
+.B TCTI
+Overrides the TPM 2.0 TCTI backend (for instance for testing with \fBswtpm\fP).
+.TP
+.B TPM_PIN_OWNER_AUTH\fR, \fBTPM_PIN_LOCKOUT_AUTH
+Optional TPM Owner or Lockout hierarchy authorization passwords (prefer
+\fB\-\-owner\-auth\-stdin\fP or \fB\-\-lockout\-auth\-stdin\fP).
+.TP
+.B PKEXEC_UID\fR, \fBSUDO_UID
+Used to identify the calling user automatically when running under
+.BR pkexec (1)
+or
+.BR sudo (8)
+without \fB\-\-user\fP.
+.TP
+.B TSS2_LOG
+Defaults to \fBall+NONE\fP when unset so upstream TSS2 diagnostic traces do
+not leak to user consoles.
+.SH SECURITY
+.B tpm-pin-ctl
+disables process core dumps (\fBPR_SET_DUMPABLE=0\fP, \fBRLIMIT_CORE=0\fP),
+restricts newly created credential files via \fBumask(0077)\fP, verifies that
+.I /etc/tpm-pin/config.conf
+and
+.I /var/lib/tpm-pin
+are real root-owned files/directories (not symlinks), and explicitly wipes
+sensitive PIN/password buffers from memory after use. Remote PAM services (such
+as \fBsshd\fP) are always ignored by
+.BR pam_tpm_pin (8).
 .SH FILES
 .TP
 .I /etc/tpm-pin/config.conf
-System-wide configuration file.
+System-wide policy and scope configuration file (mode \fB0644\fP, root-owned).
 .TP
 .I /var/lib/tpm-pin/<uid>/sealed.blob
 Root-only (\fB0600\fP) TPM-sealed master key and AES-256-GCM payload.
 .TP
 .I /var/lib/tpm-pin/<uid>/sealed.meta
 Non-sensitive enrollment flags (\fB0644\fP) for unprivileged status queries.
+.TP
+.I /var/lib/tpm-pin/<uid>/da.state
+Per-user anti-hammering failure tracking file with \fBflock\fP(2) locking.
+.TP
+.I /etc/systemd/system/polkit-agent-helper@.service.d/tpm-pin.conf
+Systemd override allowing Polkit helpers to reach \fI/dev/tpmrm0\fP and update
+\fI/var/lib/tpm-pin\fP.
+.TP
+.I ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings
+COSMIC Desktop panel applet layout (when opted in).
 .SH EXIT STATUS
 Returns \fB0\fP on success and non-zero on failure. For \fBdoctor\fP, returns
-\fB1\fP if one or more checks report \fBfail\fP.
+\fB0\fP if no checks fail (or \fB1\fP on any warning or failure when
+\fB\-\-strict\fP is passed), and \fB1\fP if any check reports \fBfail\fP.
+.SH EXAMPLES
+.TP
+Inspect overall system health strictly (as administrator for full live TPM blob load):
+.B sudo tpm-pin-ctl doctor \-\-strict
+.TP
+Inspect current user status as JSON:
+.B tpm-pin-ctl status \-\-json
+.TP
+Enroll a PIN interactively for the current user:
+.B sudo tpm-pin-ctl enroll
+.TP
+Require at least 6 digits and enable Secure Boot PCR 7 binding:
+.B sudo tpm-pin-ctl config set min_length 6 && sudo tpm-pin-ctl config set bind_pcr7 true
+.TP
+Rotate an existing PIN while preserving keyring auto-unlock:
+.B sudo tpm-pin-ctl change-pin
+.TP
+Re-sync desktop keyring auto-unlock after changing your Linux password:
+.B sudo tpm-pin-ctl sync-keyring
+.TP
+Enable PAM integration across local login, lockscreen, sudo, and Polkit:
+.B sudo tpm-pin-ctl pam enable
+.TP
+Configure hardware TPM lockout to 5 attempts with 10-minute cooldown:
+.B sudo tpm-pin-ctl da-config \-\-max\-tries 5 \-\-recovery\-sec 600 \-\-lockout\-recovery 86400
 .SH SEE ALSO
+.BR tpm-pin-settings (1),
 .BR pam_tpm_pin (8),
-.BR tpm-pin-settings (1)
+.BR pam (8),
+.BR pkexec (1),
+.BR systemctl (1)

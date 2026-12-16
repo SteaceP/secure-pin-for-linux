@@ -161,6 +161,7 @@ install: all
 	install -m 0644 gui/io.github.securepin.Settings.metainfo.xml $(DESTDIR)$(DATADIR)/metainfo/
 	install -d $(DESTDIR)$(DATADIR)/man/man1
 	install -m 0644 docs/man/tpm-pin-ctl.1 $(DESTDIR)$(DATADIR)/man/man1/tpm-pin-ctl.1
+	install -m 0644 docs/man/tpm-pin-settings.1 $(DESTDIR)$(DATADIR)/man/man1/tpm-pin-settings.1
 	install -d $(DESTDIR)$(DATADIR)/man/man8
 	install -m 0644 docs/man/pam_tpm_pin.8 $(DESTDIR)$(DATADIR)/man/man8/pam_tpm_pin.8
 	install -d $(DESTDIR)$(DATADIR)/bash-completion/completions

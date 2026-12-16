@@ -247,6 +247,10 @@ install(FILES gui/io.github.securepin.Settings.metainfo.xml
     DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo
 )
 
+install(FILES docs/man/tpm-pin-settings.1
+    DESTINATION ${CMAKE_INSTALL_MANDIR}/man1
+)
+
 if(BUILD_COSMIC_APPLET AND NOT BUILD_GUI_ONLY)
     find_program(CARGO_CMD cargo PATHS "$ENV{HOME}/.cargo/bin")
     if(CARGO_CMD)

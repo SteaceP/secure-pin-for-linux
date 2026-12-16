@@ -93,6 +93,7 @@ fi
 %{_prefix}/lib/systemd/system/polkit-agent-helper@.service.d/50-tpm-pin.conf
 %{_prefix}/lib/tmpfiles.d/tpm-pin.conf
 %{_mandir}/man1/tpm-pin-ctl.1*
+%{_mandir}/man1/tpm-pin-settings.1*
 %{_mandir}/man8/pam_tpm_pin.8*
 %{_datadir}/bash-completion/completions/tpm-pin-ctl
 %{_datadir}/zsh/site-functions/_tpm-pin-ctl

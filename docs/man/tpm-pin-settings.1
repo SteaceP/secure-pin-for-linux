@@ -1,0 +1,97 @@
+.TH TPM-PIN-SETTINGS 1 "December 2026" "tpm-pin 1.0.12" "User Commands"
+.SH NAME
+tpm-pin-settings \- GTK4 / Libadwaita configuration and diagnostics GUI for Secure PIN for Linux
+.SH SYNOPSIS
+.B tpm-pin-settings
+.RI [ options ]
+.SH DESCRIPTION
+.B tpm-pin-settings
+is the graphical control center for managing TPM 2.0 Windows Hello\(enstyle PIN
+authentication.
+It communicates with
+.BR tpm-pin-ctl (1)
+for unprivileged status queries and uses
+.BR pkexec (1)
+on demand whenever administrative changes are requested (enrolling/changing/removing
+a PIN, editing system policy, toggling PAM integration, or running live
+privileged TPM diagnostics).
+.PP
+Every configuration section, switch, spinner, and diagnostic check includes an
+inline information button explaining what the option controls, its underlying
+security mechanism, and recommended settings.
+.SH OPTIONS
+.TP
+.B \-\-diagnostics
+Open directly to the
+.B Diagnostics
+tab and trigger a fresh system health check.
+.TP
+.B \-\-verify
+Open the
+.B Test PIN
+verification dialog (when a PIN is enrolled).
+.TP
+.B \-\-sync\-keyring
+Open the
+.B Sync Keyring Password
+dialog (when a PIN is enrolled).
+.TP
+.B \-\-setup
+Open the
+.B Set Up PIN
+/
+.B Change PIN
+dialog.
+.TP
+.B \-V\fR, \fB\-\-version
+Print the application version and exit.
+.TP
+.B \-h\fR, \fB\-\-help
+Print command-line usage information and exit.
+.SH INTERFACE TABS
+.TP
+.B PIN & Sign-in
+Shows TPM 2.0 hardware detection, bus encryption status, current user PIN
+status (enrollment, PCR 7 binding, keyring sync), per-scope toggles (Login
+Screen, Lock Screen, Sudo & Terminal Elevation, Polkit Graphical Prompts,
+Auto-Unlock Desktop Keyring), System PAM Integration toggle, optional
+COSMIC Desktop Panel Applet toggle (when COSMIC DE is detected), and the
+Enrolled Users list.
+.TP
+.B Security & TPM
+Configures PIN complexity policies (digits-only enforcement, sequential/repeating
+pattern blocking, min/max lengths), UEFI Secure Boot PCR 7 binding, hardware TPM
+Dictionary Attack lockout counters, cooldown timers, and lockout reset.
+.TP
+.B Diagnostics
+Runs the 15-point
+.B tpm-pin-ctl doctor
+audit (unprivileged or elevated via
+.BR "Run as Admin" ),
+displays remediation advice with one-click repair buttons (such as
+.B Repair PAM
+or
+.B Sync Keyring
+), copies reports to the clipboard, and provides detailed explanations per
+check.
+.SH SHORTCUTS
+.TP
+.B Ctrl+R\fR, \fBF5
+Refresh authentication status (and re-run Diagnostics if viewing the Diagnostics tab).
+.TP
+.B Ctrl+D
+Switch to the Diagnostics tab and run a health check.
+.SH FILES
+.TP
+.I /usr/share/applications/io.github.securepin.Settings.desktop
+Desktop launcher for the Settings application.
+.TP
+.I /usr/share/applications/io.github.securepin.CosmicApplet.desktop
+COSMIC Panel applet desktop metadata (enabled only when toggled on by the user).
+.TP
+.I ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings
+COSMIC Panel applet layout modified atomically when toggling the panel applet.
+.SH SEE ALSO
+.BR tpm-pin-ctl (1),
+.BR pam_tpm_pin (8),
+.BR pkexec (1)

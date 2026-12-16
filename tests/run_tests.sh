@@ -25,6 +25,7 @@ echo ""
 echo "=== Checking Python GTK4 / Libadwaita Settings App ==="
 python3 -m py_compile gui/tpm-pin-settings
 ./gui/tpm-pin-settings --version
+./gui/tpm-pin-settings --help >/dev/null
 python3 - <<'PY'
 import importlib.machinery
 import importlib.util
@@ -35,6 +36,49 @@ loader = importlib.machinery.SourceFileLoader("tpm_pin_settings_mod", "gui/tpm-p
 spec = importlib.util.spec_from_loader(loader.name, loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
+
+expected_help_keys = {
+    "grp_status", "row_tpm", "row_hw", "row_bus", "row_enroll",
+    "grp_scopes", "sw_login", "sw_lock", "sw_sudo", "sw_polkit", "sw_keyring",
+    "grp_pam", "sw_pam", "grp_cosmic", "sw_cosmic_applet",
+    "grp_users", "row_users_ctrl",
+    "grp_policy", "sw_digits", "sw_simple", "spin_min", "spin_max",
+    "grp_tpm", "sw_pcr", "row_da", "spin_da_tries", "spin_da_recovery", "spin_da_lockout", "row_da_apply",
+    "grp_diag_ctrl",
+    "dlg_owner_auth", "dlg_login_pwd", "dlg_new_pin", "dlg_lockout_auth",
+}
+missing_help = expected_help_keys - set(mod.HELP_TEXTS.keys())
+assert not missing_help, f"Missing HELP_TEXTS keys: {missing_help}"
+for key, val in mod.HELP_TEXTS.items():
+    assert isinstance(val, tuple) and len(val) == 2, f"Bad HELP_TEXTS[{key}]"
+    title, body = val
+    assert isinstance(title, str) and len(title.strip()) >= 3, f"Short title for {key}"
+    assert isinstance(body, str) and len(body.strip()) >= 40, f"Short body for {key}"
+
+expected_diag_keys = {
+    "tpm_device", "tpm_device_perms", "tpm_da_lockout", "config_integrity",
+    "tpm_verify_helper", "pam_module", "pam_integration", "polkit_dropin",
+    "data_dir_perms", "blob_integrity", "enrollment_sync", "secure_boot_pcr7",
+    "tpm_hierarchy_auth", "keyring_pam", "cosmic_applet",
+}
+missing_diag = expected_diag_keys - set(mod.DIAG_HELP_TEXTS.keys())
+assert not missing_diag, f"Missing DIAG_HELP_TEXTS keys: {missing_diag}"
+for key, val in mod.DIAG_HELP_TEXTS.items():
+    assert isinstance(val, tuple) and len(val) == 2, f"Bad DIAG_HELP_TEXTS[{key}]"
+    title, body = val
+    assert isinstance(title, str) and len(title.strip()) >= 3, f"Short diag title for {key}"
+    assert isinstance(body, str) and len(body.strip()) >= 40, f"Short diag body for {key}"
+
+if mod.Gtk.init_check():
+    for widget in (
+        mod.Adw.ActionRow(),
+        mod.Adw.SwitchRow(),
+        mod.Adw.SpinRow.new_with_range(4, 64, 1),
+        mod.Adw.PasswordEntryRow(),
+    ):
+        mod.attach_row_info(widget, "row_tpm")
+    grp = mod.Adw.PreferencesGroup()
+    mod.attach_group_info(grp, "grp_status")
 
 with tempfile.TemporaryDirectory() as tmp:
     sys_dir = os.path.join(tmp, "sys")
@@ -86,13 +130,25 @@ with tempfile.TemporaryDirectory() as tmp:
         "com.system76.CosmicPanelAppButton",
     ]
     assert right2 == ["com.system76.CosmicAppletStatusArea", "com.system76.CosmicAppletPower"]
-print("COSMIC panel config unit tests: PASSED")
+print("GUI help popovers & COSMIC panel unit tests: PASSED")
 PY
 echo "Python syntax check: PASSED"
 
 echo ""
-echo "=== Checking Shell Completions ==="
+echo "=== Checking Shell Completions & Manpages ==="
 bash -n packaging/completions/tpm-pin-ctl.bash
+if command -v man >/dev/null 2>&1; then
+    for mpage in docs/man/tpm-pin-ctl.1 docs/man/tpm-pin-settings.1 docs/man/pam_tpm_pin.8; do
+        warn_out="$(LC_ALL=C man --warnings -l "$mpage" 2>&1 >/dev/null || true)"
+        LC_ALL=C man --warnings -l "$mpage" >/dev/null 2>&1
+        if [ -n "$warn_out" ]; then
+            echo "Manpage warnings in $mpage:" >&2
+            echo "$warn_out" >&2
+            exit 1
+        fi
+    done
+    echo "Manpage checks: PASSED"
+fi
 echo "Completion checks: PASSED"
 
 echo ""
