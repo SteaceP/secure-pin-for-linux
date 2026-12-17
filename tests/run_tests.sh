@@ -90,6 +90,7 @@ if mod.Gtk.init_check() and mod.Gdk.Display.get_default() is not None:
     mod.Adw.init()
     for widget in (
         mod.Adw.ActionRow(),
+        mod.Adw.ExpanderRow(),
         mod.Adw.SwitchRow(),
         mod.Adw.SpinRow.new_with_range(4, 64, 1),
         mod.Adw.PasswordEntryRow(),
@@ -157,6 +158,10 @@ assert mod._is_valid_sha256_hex("3ec42da9bca3b220f0332ab4e97caed0290c35bcc2909cb
 assert not mod._is_valid_sha256_hex("short")
 assert not mod._is_valid_sha256_hex("g" * 64)
 assert mod._short_digest("3ec42da9bca3b220f0332ab4e97caed0290c35bcc2909cb8e6bf49c70aa12862") == "3EC42DA9BCA3…0AA12862"
+hint_digits = mod._format_pin_rules_hint({"min_length": 4, "max_length": 32, "digits_only": True, "disallow_simple_pins": True})
+assert "4–32" in hint_digits and "numbers" in hint_digits and "123456" in hint_digits
+hint_alpha = mod._format_pin_rules_hint({"min_length": 6, "max_length": 16, "digits_only": False, "disallow_simple_pins": False})
+assert "6–16" in hint_alpha and "letters" in hint_alpha and "123456" not in hint_alpha
 assert hasattr(mod, "Pcr7ProfilesDialog")
 print("GUI help popovers & COSMIC panel unit tests: PASSED")
 PY

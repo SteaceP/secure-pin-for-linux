@@ -23,17 +23,17 @@ security mechanism, and recommended settings.
 .TP
 .B \-\-diagnostics
 Open directly to the
-.B Diagnostics
+.B Health Check
 tab and trigger a fresh system health check.
 .TP
 .B \-\-verify
 Open the
-.B Test PIN
+.B Test Your PIN
 verification dialog (when a PIN is enrolled).
 .TP
 .B \-\-sync\-keyring
 Open the
-.B Sync Keyring Password
+.B Update Saved Login Password
 dialog (when a PIN is enrolled).
 .TP
 .B \-\-setup
@@ -45,8 +45,8 @@ dialog.
 .TP
 .B \-\-pcr7
 Open the
-.B Authorized Boot Profiles (PCR 7)
-manager dialog to inspect, authorize, add, or remove multi-boot PCR 7 digests.
+.B Trusted Boot Options
+manager dialog to inspect, trust, add, or remove multi-boot PCR 7 digests.
 .TP
 .B \-V\fR, \fB\-\-version
 Print the application version and exit.
@@ -56,37 +56,43 @@ Print command-line usage information and exit.
 .SH INTERFACE TABS
 .TP
 .B PIN & Sign-in
-Shows TPM 2.0 hardware detection, bus encryption status, current user PIN
-status (enrollment, PCR 7 binding, keyring sync), per-scope toggles (Login
-Screen, Lock Screen, Sudo & Terminal Elevation, Polkit Graphical Prompts,
-Auto-Unlock Desktop Keyring), System PAM Integration toggle, optional
-COSMIC Desktop Panel Applet toggle (when COSMIC DE is detected), and the
-Enrolled Users list.
+Shows your current PIN status and actions at the top (Set Up / Change PIN, Test
+PIN, Update Saved Password, Remove PIN), collapsible
+.B Security Chip Details
+(TPM 2.0 detection, hardware type, and bus encryption), per-scope toggles
+(Login Screen, Lock Screen, Administrator Prompts, Terminal Admin Commands,
+Unlock Saved Passwords Automatically), System Sign-In Setup (PAM integration),
+optional COSMIC Top Bar toggle (when COSMIC DE is detected), and the
+Accounts on This Computer list.
 .TP
-.B Security & TPM
-Configures PIN complexity policies (digits-only enforcement, sequential/repeating
-pattern blocking, min/max lengths), UEFI Secure Boot PCR 7 binding, multi-boot
-PCR 7 profile management (\fBAuthorize Boot\fP and \fBManage...\fP), hardware TPM
-Dictionary Attack lockout counters, cooldown timers, and lockout reset.
+.B Security
+Configures PIN Rules (numbers-only enforcement, easy-PIN blocking, min/max
+lengths), Boot Protection (Secure Boot PCR 7 binding and
+.B Trusted Boot Options
+with \fBTrust This Boot\fP and \fBManage...\fP), and Wrong-PIN Lockout
+Protection (live lockout status, Unlock PIN / Reset Counter, and collapsible
+Advanced Lockout Settings).
 .TP
-.B Diagnostics
+.B Health Check
 Runs the 15-point
 .B tpm-pin-ctl doctor
-audit (unprivileged or elevated via
-.BR "Run as Admin" ),
+audit (unprivileged via
+.B Check Now
+or elevated via
+.BR "Deep Check (Admin)" ),
 displays remediation advice with one-click repair buttons (such as
-.B Repair PAM
+.B Fix Sign-In Setup
 or
-.B Sync Keyring
+.B Update Saved Password
 ), copies reports to the clipboard, and provides detailed explanations per
 check.
 .SH SHORTCUTS
 .TP
 .B Ctrl+R\fR, \fBF5
-Refresh authentication status (and re-run Diagnostics if viewing the Diagnostics tab).
+Refresh authentication status (and re-run Health Check if viewing the Health Check tab).
 .TP
 .B Ctrl+D
-Switch to the Diagnostics tab and run a health check.
+Switch to the Health Check tab and run a health check.
 .TP
 .B F1
 Open the online GitHub Wiki documentation in your default web browser.

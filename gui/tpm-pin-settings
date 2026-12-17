@@ -305,324 +305,324 @@ def _short_digest(hex_str):
     return h
 
 
+def _format_pin_rules_hint(state):
+    min_len = int((state or {}).get("min_length", 4))
+    max_len = int((state or {}).get("max_length", 32))
+    digits_only = bool((state or {}).get("digits_only", True))
+    no_simple = bool((state or {}).get("disallow_simple_pins", True))
+    length_part = f"{min_len}" if min_len == max_len else f"{min_len}–{max_len}"
+    if digits_only:
+        hint = _("Use %s numbers.") % length_part
+    else:
+        hint = _("Use %s letters, numbers, or symbols.") % length_part
+    if no_simple:
+        hint += " " + _("Avoid easy patterns like 123456 or 111111.")
+    return hint
+
+
 HELP_TEXTS = {
     "grp_status": (
-        _("Authentication Status"),
-        _("Overview of your system's TPM 2.0 chip, encrypted communication channel, and your account's enrolled hardware PIN.\n\n"
-          "• All cryptographic operations occur inside the TPM silicon—PIN verification never stores your raw PIN on disk."),
+        _("Your Sign-in PIN"),
+        _("Manage your quick sign-in PIN and check that your computer's security chip is working.\n\n"
+          "• Your PIN is checked directly inside the TPM 2.0 security chip and is never saved as plain text on disk."),
         "Settings-Guide#authentication-status",
     ),
     "row_tpm": (
-        _("TPM 2.0 Security Processor"),
-        _("Shows whether a TPM 2.0 security chip is detected and accessible.\n\n"
-          "• /dev/tpmrm0 is intentionally restricted to root so unprivileged apps cannot tamper with TPM lockout counters.\n"
-          "• Lockscreen apps verify PINs through a tightly scoped setuid-root helper (tpm-pin-verify), while enrollment and changes prompt via pkexec.\n"
-          "• If the TPM Owner hierarchy has a password set firmware-side, you will be prompted when sealing a PIN."),
+        _("Security Chip (TPM 2.0)"),
+        _("Checks whether your computer has an active TPM 2.0 security chip to protect your PIN.\n\n"
+          "• Direct chip access (/dev/tpmrm0) stays restricted to administrators so regular apps cannot tamper with lockout limits.\n"
+          "• Screen lockers verify PINs through a dedicated helper (tpm-pin-verify), while setup changes ask for your administrator password."),
         "Security-Architecture#tpm-20-silicon-sealing-and-persistent-srk",
     ),
     "row_hw": (
-        _("Hardware Architecture"),
-        _("Identifies the TPM 2.0 implementation on your motherboard or CPU:\n\n"
-          "• Discrete TPM (dTPM): Dedicated SPI/LPC security chip.\n"
-          "• Firmware TPM (fTPM / PTT / Pluton): Integrated inside AMD PSP or Intel CSME firmware.\n"
-          "• Software TPM (swtpm): Used for isolated testing."),
+        _("Chip Type"),
+        _("Shows which kind of security chip your computer uses:\n\n"
+          "• Built-in Firmware TPM (AMD PSP fTPM, Intel PTT, or Pluton): built right into your CPU.\n"
+          "• Discrete TPM: a separate security chip on the motherboard.\n"
+          "• Software TPM (swtpm): virtual chip used for testing."),
         "Security-Architecture#hardware-architecture",
     ),
     "row_bus": (
-        _("Bus Sniffing Protection"),
-        _("All authorization values and sealed key transfers between the CPU and TPM use salted AES-128-CFB parameter transit encryption.\n\n"
-          "• Prevents hardware SPI/LPC bus probing from reading PIN hashes or unsealed secrets in transit."),
+        _("Connection Encryption"),
+        _("Protects communication between your CPU and security chip with encrypted sessions (AES-128-CFB).\n\n"
+          "• Prevents hardware snooping from reading your PIN or unlocked secrets while in transit."),
         "Security-Architecture#bus-sniffing-protection",
     ),
     "row_enroll": (
-        _("PIN Enrollment Status"),
-        _("Shows whether the active user has a 32-byte high-entropy master key sealed in /var/lib/tpm-pin/<uid>/sealed.blob.\n\n"
-          "• Test PIN: Tests live unsealing against the TPM chip.\n"
-          "• Sync Keyring: Re-seals your login password after changing it with passwd.\n"
-          "• Set Up / Change PIN: Enrolls a new PIN or rotates your existing PIN without re-entering your login password."),
+        _("Your PIN Status"),
+        _("Shows whether your account has a PIN ready to use.\n\n"
+          "• Test PIN: lets you try your PIN right now.\n"
+          "• Update Saved Password: reconnects automatic password unlocking after you change your account password.\n"
+          "• Set Up / Change PIN: creates a new PIN or changes your current one."),
         "Settings-Guide#pin-status-and-actions",
     ),
     "grp_scopes": (
-        _("Authentication Scope"),
-        _("Controls which local PAM services allow TPM PIN authentication.\n\n"
-          "• Security guarantee: Remote, SSH, VPN, cron, xrdp, VNC, and non-local PAM sessions are always rejected regardless of these switches.\n"
-          "• Password fallback: Entering a full system password that does not match the PIN format bypasses the TPM cleanly without burning hardware lockout attempts."),
+        _("Where You Can Use Your PIN"),
+        _("Choose which local sign-in and administrator prompts accept your PIN.\n\n"
+          "• Always local-only: remote logins (SSH, VPN, remote desktop) never accept your PIN.\n"
+          "• Password backup: typing your full account password always works without counting as a wrong PIN."),
         "Settings-Guide#authentication-scope",
     ),
     "sw_login": (
-        _("Login Screen"),
-        _("Allows your TPM PIN at local display managers (GDM, SDDM, greetd, COSMIC Greeter, LightDM) and local console VT logins.\n\n"
-          "• Disable if you only want PIN unlock after signing in with your full password."),
+        _("Sign-In Screen"),
+        _("Lets you sign in with your PIN when turning on or restarting your computer.\n\n"
+          "• Works with GDM, SDDM, greetd, COSMIC Greeter, LightDM, and local console sign-in.\n"
+          "• Turn this off if you prefer your full password at boot and PIN only for unlocking."),
         "Settings-Guide#login-screen",
     ),
     "sw_lock": (
         _("Lock Screen"),
-        _("Allows unlocking an active locked desktop session with your TPM PIN.\n\n"
-          "• Unprivileged screen lockers use /usr/lib/tpm-pin/tpm-pin-verify so desktop lockers never gain direct /dev/tpmrm0 access and cannot extract sealed keyring passwords."),
+        _("Lets you unlock your screen with your PIN when you step away and come back.\n\n"
+          "• Uses a restricted helper (tpm-pin-verify) so the lock screen cannot read saved passwords."),
         "Settings-Guide#lock-screen",
     ),
     "sw_sudo": (
-        _("Sudo & Terminal Elevation"),
-        _("Allows TPM PIN verification for local sudo, doas, and su commands in terminals.\n\n"
-          "• Only honored on local sessions; SSH sessions always require your standard password or key."),
+        _("Terminal Admin Commands"),
+        _("Lets you approve local sudo, doas, and su commands in a terminal using your PIN.\n\n"
+          "• Only applies on this computer directly; remote SSH sessions still require your password or SSH key."),
         "Settings-Guide#sudo-and-terminal-elevation",
     ),
     "sw_polkit": (
-        _("Polkit Graphical Prompts"),
-        _("Allows TPM PIN authorization for pkexec and graphical desktop administrator prompts (Settings, package managers, partition tools).\n\n"
-          "• Backed by the systemd polkit-agent-helper override (/etc/systemd/system/polkit-agent-helper@.service.d/tpm-pin.conf) granting sandboxed access to /dev/tpmrm0."),
+        _("Administrator Prompts"),
+        _("Lets you approve desktop administrator popups—like installing apps or changing system settings—using your PIN.\n\n"
+          "• Uses a sandboxed systemd override for Polkit so it can talk to your security chip safely."),
         "Settings-Guide#polkit-graphical-prompts",
     ),
     "sw_keyring": (
-        _("Auto-Unlock Desktop Keyring"),
-        _("When enabled, your verified login password is encrypted with AES-256-GCM under the TPM-sealed master key at enrollment time.\n\n"
-          "• At local login, pam_tpm_pin supplies the unsealed password directly to pam_gnome_keyring / pam_kwallet so Wi-Fi secrets, browser keys, and SSH agents unlock automatically.\n"
-          "• Sudo, su, and Polkit sessions never unseal your keyring password."),
+        _("Unlock Saved Passwords Automatically"),
+        _("Automatically unlocks your saved Wi-Fi, browser, and app passwords when you sign in with your PIN.\n\n"
+          "• Your login password is encrypted with AES-256-GCM and locked inside your security chip (GNOME Keyring / COSMIC / KWallet).\n"
+          "• Terminal sudo and admin prompts never unlock your saved passwords."),
         "Settings-Guide#auto-unlock-desktop-keyring",
     ),
     "grp_pam": (
-        _("System PAM Integration"),
-        _("Manages the distro-native PAM configuration connecting Linux authentication stacks to pam_tpm_pin.so.\n\n"
-          "• Uses open_err=ignore and safe jump offsets so password fallback remains intact even if the module cannot load."),
+        _("System Sign-In Setup"),
+        _("Connects or disconnects PIN sign-in from your Linux system's login configuration (PAM).\n\n"
+          "• Configured safely so your regular account password always continues to work as a fallback."),
         "Settings-Guide#system-pam-integration",
     ),
     "sw_pam": (
-        _("Enable TPM PIN in PAM"),
-        _("Installs or removes pam_tpm_pin.so hooks in your distribution's PAM stack (Arch system-auth, Debian/Ubuntu pam-auth-update, Fedora authselect, or openSUSE pam.d) and manages the Polkit TPM drop-in.\n\n"
-          "• Turning this off disables PIN sign-in system-wide without deleting enrolled user PINs."),
+        _("Enable PIN Sign-In"),
+        _("Turns PIN sign-in on or off across the whole computer (Arch, Debian/Ubuntu, Fedora, or openSUSE).\n\n"
+          "• Turning this off pauses PIN sign-in without deleting any saved PINs."),
         "Settings-Guide#system-pam-integration",
     ),
     "grp_cosmic": (
-        _("COSMIC Desktop"),
-        _("Optional panel integration for the System76 COSMIC desktop environment."),
+        _("COSMIC Top Bar"),
+        _("Optional status icon for the COSMIC desktop top panel showing PIN health and quick actions."),
         "Settings-Guide#cosmic-desktop-integration",
     ),
     "sw_cosmic_applet": (
-        _("Show Applet in COSMIC Panel"),
-        _("Pins the native Secure PIN status applet (io.github.securepin.CosmicApplet) into your top COSMIC Panel layout.\n\n"
-          "• Displays live PIN, PCR 7, keyring sync, and healthcheck state.\n"
-          "• Highlights warnings/failures with remediation hints and quick links to Test PIN, Change PIN, Sync Keyring, and Diagnostics.\n"
-          "• Strictly opt-in; updates ~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings."),
+        _("Show Status Icon in Panel"),
+        _("Adds a small Secure PIN icon to your COSMIC top bar so you can see PIN status at a glance.\n\n"
+          "• Alerts you immediately if a boot change or password update needs your attention.\n"
+          "• Strictly opt-in and only updates your own COSMIC panel layout."),
         "COSMIC-Panel-Applet",
     ),
     "grp_users": (
-        _("Enrolled Users"),
-        _("Lists accounts on this system that have a hardware TPM-sealed PIN in /var/lib/tpm-pin/<uid>.\n\n"
-          "• Normal users only see their own enrollment status.\n"
-          "• Administrators can click Load All Users (via pkexec) to inspect or remove any user's PIN."),
+        _("Accounts on This Computer"),
+        _("Shows which accounts on this computer have a PIN set up.\n\n"
+          "• Standard accounts only see themselves.\n"
+          "• Administrators can click Show All Accounts to inspect or remove any account's PIN."),
         "Settings-Guide#enrolled-users",
     ),
     "row_users_ctrl": (
-        _("System Enrolled Accounts"),
-        _("Queries tpm-pin-ctl list --json.\n\n"
-          "• Run Load All Users as administrator to enumerate and manage PIN enrollments across all local accounts."),
+        _("PIN Accounts"),
+        _("Shows accounts on this computer that currently have a PIN configured.\n\n"
+          "• Click Show All Accounts (asks for administrator password) to view and manage every local account."),
         "Settings-Guide#enrolled-users",
     ),
     "grp_policy": (
-        _("PIN Complexity Policy"),
-        _("System-wide rules stored in /etc/tpm-pin/config.conf controlling allowed PIN formats during enrollment, PIN rotation, and PAM fast-path input filtering."),
+        _("PIN Rules"),
+        _("Controls how long PINs must be and which characters or patterns are allowed when creating or changing a PIN."),
         "Settings-Guide#pin-complexity-policy",
     ),
     "sw_digits": (
-        _("Digits-Only PIN"),
-        _("Restricts PINs to ASCII digits 0-9.\n\n"
-          "• Strongly recommended: when enabled, typing your full alphanumeric account password bypasses TPM hardware checks cleanly without using up Dictionary Attack attempts."),
+        _("Numbers Only"),
+        _("Keeps PINs to numbers (0–9) only.\n\n"
+          "• Recommended: when enabled, typing your regular password with letters or symbols bypasses the PIN check cleanly without counting as a wrong PIN attempt."),
         "Settings-Guide#digits-only-pin",
     ),
     "sw_simple": (
-        _("Block Simple PINs"),
-        _("Rejects weak patterns during enrollment and Change PIN:\n\n"
-          "• All identical digits (e.g. 111111)\n"
-          "• Ascending or descending sequences (e.g. 123456, 654321)\n"
-          "• Short repeating cycles (e.g. 121212, 123123)"),
+        _("Block Easy-to-Guess PINs"),
+        _("Prevents weak, easy-to-guess PINs when setting up or changing your PIN:\n\n"
+          "• Repeated digits (like 111111)\n"
+          "• Straight sequences (like 123456 or 654321)\n"
+          "• Short repeating patterns (like 121212 or 123123)"),
         "Settings-Guide#block-simple-pins",
     ),
     "spin_min": (
         _("Minimum PIN Length"),
-        _("Shortest PIN byte length accepted (4-64).\n\n"
-          "• Recommended: 6 or more digits. Because TPM DA lockouts cap online brute-force guesses, a 6-digit PIN backed by max 5 attempts provides high security alongside convenience."),
+        _("Shortest PIN allowed (4 to 64 characters).\n\n"
+          "• Recommended: 6 digits or more. Combined with the 5-try hardware lockout, a 6-digit PIN is both quick and strong."),
         "Settings-Guide#minimum-and-maximum-pin-length",
     ),
     "spin_max": (
         _("Maximum PIN Length"),
-        _("Longest PIN byte length allowed (4-64, default 32).\n\n"
-          "• Any input longer than max_length at a unified 'PIN or Password:' prompt is treated as a standard account password and routed directly to pam_unix."),
+        _("Longest PIN allowed (4 to 64 characters, default 32).\n\n"
+          "• Anything longer than this at a sign-in prompt is treated as your regular account password."),
         "Settings-Guide#minimum-and-maximum-pin-length",
     ),
     "grp_tpm": (
-        _("Hardware Anti-Hammering & Boot Protection"),
-        _("Controls UEFI Secure Boot state binding and TPM 2.0 Dictionary Attack (DA) anti-brute-force protection.\n\n"
-          "• Protects against offline/online PIN guessing even if an attacker gains physical access."),
+        _("Wrong-PIN Lockout & Boot Protection"),
+        _("Protects your PIN from guessing attacks and unexpected changes to how your computer starts up.\n\n"
+          "• Enforced directly inside your computer's security chip so it still protects you even if someone has physical access."),
         "Dictionary-Attack-and-PCR7",
     ),
     "sw_pcr": (
-        _("Bind to Secure Boot (PCR 7)"),
-        _("Ties TPM unsealing to UEFI Secure Boot Platform Configuration Register 7 (SHA-256).\n\n"
-          "• Recommended: enabled on UEFI Secure Boot systems.\n"
-          "• Supports up to 8 authorized boot profiles via TPM2_PolicyOR (e.g. dual-booting Limine and systemd-boot).\n"
-          "• If firmware keys, bootloader, or Secure Boot state change unexpectedly, PIN unsealing refuses cleanly and falls back to password login until you authorize the boot profile or re-seal."),
+        _("Protect PIN with Secure Boot"),
+        _("Links your PIN to your computer's Secure Boot startup state (UEFI PCR 7).\n\n"
+          "• Recommended on Secure Boot PCs: if your startup configuration changes unexpectedly, your PIN pauses safely and your regular password still works.\n"
+          "• Supports up to 8 trusted boot options (great if you dual-boot or switch kernels)."),
         "Dictionary-Attack-and-PCR7#uefi-secure-boot-and-pcr-7",
     ),
     "row_pcr7_boots": (
-        _("Authorized Boot Profiles (PCR 7)"),
-        _("Authorizes multiple UEFI boot paths (such as Limine + CachyOS EAC systemd-boot) using TPM2_PolicyOR so PCR 7 binding works across up to 8 boot entries.\n\n"
-          "• Clicking Authorize Boot runs a single-step re-enrollment ('enroll --authorize-pcr7') that preserves existing sealed boot profile(s) alongside the active boot.\n"
-          "• Click Manage… to view all active/sealed/configured SHA-256 PCR 7 digests, copy digests, add a custom digest, or remove/clear old profiles."),
+        _("Trusted Boot Options"),
+        _("Lets your PIN keep working if you switch between different boot menus or kernels (for example, a normal kernel and a gaming/anti-cheat kernel).\n\n"
+          "• Click Trust This Boot to add the current boot option alongside your existing trusted boot(s) in one step.\n"
+          "• Click Manage… to view, add, or remove up to 8 trusted boot options (TPM2_PolicyOR)."),
         "Dictionary-Attack-and-PCR7#multi-boot-pcr-7-profiles",
     ),
     "row_da": (
-        _("Dictionary Attack Lockout"),
-        _("Displays current failed attempt counters and lockout state.\n\n"
-          "• Hardware DA protection is enforced in TPM silicon and survives reboots.\n"
-          "• A synchronized per-user software guard (/var/lib/tpm-pin/<uid>/da.state) with cooldown decay prevents one account's failed guesses from slipping past limits.\n"
-          "• Reset Lockout clears both hardware and user lockout counters (prompts for Lockout password if set in firmware)."),
+        _("Lockout Status"),
+        _("Shows how many wrong PIN tries have been used and whether PIN sign-in is currently locked.\n\n"
+          "• Enforced inside your security chip (survives reboots) alongside a per-account safety guard.\n"
+          "• Click Unlock PIN / Reset Counter to clear failed tries."),
         "Dictionary-Attack-and-PCR7#dictionary-attack-lockout",
     ),
     "spin_da_tries": (
-        _("Max Failed Attempts"),
-        _("Number of consecutive wrong PIN entries allowed before TPM Dictionary Attack lockout triggers.\n\n"
+        _("Allowed Wrong Attempts"),
+        _("How many wrong PIN tries in a row are allowed before PIN sign-in temporarily locks.\n\n"
           "• Recommended: 5 attempts."),
         "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "spin_da_recovery": (
-        _("Attempt Cooldown (seconds)"),
-        _("Leaky-bucket decay time (seconds) needed for one failed attempt to clear automatically without triggering full lockout.\n\n"
-          "• Default: 600 s (10 minutes per attempt)."),
+        _("Wait Time Per Wrong Try"),
+        _("How long it takes for one wrong PIN attempt to clear automatically without triggering a full lockout.\n\n"
+          "• Default: 10 minutes (600 seconds) per wrong try."),
         "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "spin_da_lockout": (
-        _("Lockout Recovery (seconds)"),
-        _("Cooldown window enforced after hitting the max failed attempt threshold before another TPM authorization attempt is permitted.\n\n"
-          "• Default: 86400 s (24 hours)."),
+        _("Full Lockout Duration"),
+        _("How long PIN sign-in stays locked if someone hits the maximum number of wrong attempts.\n\n"
+          "• Default: 24 hours (86400 seconds). You can always sign in with your regular password or click Unlock PIN."),
         "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "row_da_apply": (
-        _("Apply Hardware DA Policy"),
-        _("Saves da_max_tries, da_recovery_time, and da_lockout_recovery to /etc/tpm-pin/config.conf and programs them directly into the TPM 2.0 chip via Esys_DictionaryAttackParameters.\n\n"
-          "• Prompts for TPM Lockout hierarchy authorization only if your firmware TPM has a lockout password configured."),
+        _("Save Lockout Settings"),
+        _("Saves your attempt limit and cooldown timers and programs them into your computer's security chip.\n\n"
+          "• Only asks for a TPM Lockout password if your computer's BIOS/firmware has one set."),
         "Dictionary-Attack-and-PCR7#tuning-max-attempts-and-cooldowns",
     ),
     "grp_diag_ctrl": (
         _("System Health Check"),
-        _("Runs tpm-pin-ctl doctor across hardware, permissions, PAM, systemd/Polkit, sealed blobs, and desktop integration.\n\n"
-          "• Run Diagnostics: executes safe unprivileged checks immediately.\n"
-          "• Run as Admin: prompts via pkexec to additionally test live TPM blob loading (Esys_Load), live hardware DA counters, and hierarchy authorization flags."),
+        _("Checks your security chip, sign-in setup, permissions, and saved PIN for common problems.\n\n"
+          "• Check Now: runs quick checks immediately without asking for a password.\n"
+          "• Deep Check (Admin): asks for your administrator password to also verify live security chip loading and hardware lockout counters."),
         "Healthcheck-and-Diagnostics",
     ),
     "dlg_owner_auth": (
-        _("TPM Owner Hierarchy Password"),
-        _("Required only because your TPM firmware currently has an Owner hierarchy authorization password configured (ownerAuthSet).\n\n"
-          "• Used solely to authorize creating or validating the Primary Storage Root Key (SRK) and passed securely via stdin (--owner-auth-stdin)."),
+        _("Security Chip Owner Password"),
+        _("Only shown because your computer's BIOS/firmware has a TPM Owner password configured.\n\n"
+          "• Used once to create or verify the security chip key and never saved on disk."),
         "Dictionary-Attack-and-PCR7#firmware-owner-and-lockout-passwords",
     ),
     "dlg_login_pwd": (
-        _("Current Login Password"),
-        _("Used once to verify against local shadow credentials and encrypt your password with AES-256-GCM inside the TPM-sealed blob so GNOME/COSMIC Keyring or KWallet unlocks automatically when you sign in with your PIN."),
+        _("Account Password"),
+        _("Verified once and stored encrypted inside your security chip so your Wi-Fi, browser, and app passwords unlock automatically when you sign in with your PIN."),
         "Security-Architecture#sealed-credential-blobs-and-aad",
     ),
     "dlg_new_pin": (
-        _("TPM Hardware PIN"),
-        _("Follows your active policy in /etc/tpm-pin/config.conf (length, digits-only, and pattern rules).\n\n"
-          "• Never written to disk in plaintext; used solely to compute the TPM 2.0 SHA-256 policy digest and unseal authorization."),
+        _("Choose Your PIN"),
+        _("Follows your active PIN rules (length, numbers-only, and easy-pattern checks).\n\n"
+          "• Never saved in plain text; only used to lock and unlock your key inside the security chip."),
         "Settings-Guide#pin-complexity-policy",
     ),
     "dlg_lockout_auth": (
-        _("TPM Lockout Hierarchy Password"),
-        _("Required when firmware has a Lockout hierarchy password set (lockoutAuthSet).\n\n"
-          "• Needed only for changing hardware DA parameters or resetting TPM DA lockout; normal PIN login and enrollment do not require it."),
+        _("Security Chip Lockout Password"),
+        _("Only needed when your computer's BIOS/firmware has a TPM Lockout password configured.\n\n"
+          "• Used only for unlocking PIN lockout or changing lockout timers; normal sign-in never asks for it."),
         "Dictionary-Attack-and-PCR7#firmware-owner-and-lockout-passwords",
     ),
 }
 
 DIAG_HELP_TEXTS = {
     "tpm_device": (
-        _("TPM 2.0 Device"),
-        _("Verifies sysfs TPM 2.0 presence and identifies vendor/architecture (e.g., Pluton, AMD PSP fTPM, Intel PTT, or discrete TPM).\n\n"
-          "• Failure means the firmware TPM is disabled in BIOS/UEFI or the tpm_tis/tpm_crb kernel driver is not loaded."),
+        _("Security Chip (TPM 2.0)"),
+        _("Checks that your computer's TPM 2.0 security chip is turned on and recognized by Linux.\n\n"
+          "• If this fails, enable TPM / fTPM / PTT in your BIOS/UEFI settings."),
         "Healthcheck-and-Diagnostics#tpm_device",
     ),
     "tpm_device_perms": (
-        _("TPM Device Permission Hardening"),
-        _("Confirms /dev/tpmrm0 is owned by root without world-write bits and that no deprecated /etc/udev/rules.d/70-tpm-pin.rules override exists.\n\n"
-          "• World-accessible /dev/tpmrm* would let unprivileged processes hammer TPM DA counters."),
+        _("Security Chip Permissions"),
+        _("Confirms that direct access to the security chip (/dev/tpmrm0) is protected so regular apps cannot tamper with it."),
         "Healthcheck-and-Diagnostics#tpm_device_perms",
     ),
     "tpm_da_lockout": (
-        _("TPM DA Lockout State"),
-        _("Checks both the per-user software anti-hammering guard (da.state) and, when run as admin, live TPM hardware DA counters.\n\n"
-          "• Any non-zero failure count warns early; hitting the max limit triggers lockout until cooldown expires or da-reset runs."),
+        _("Wrong-PIN Lockout Status"),
+        _("Checks how many failed PIN tries are currently recorded on your account and security chip.\n\n"
+          "• If locked out, wait for cooldown or click Unlock PIN in the Security tab."),
         "Healthcheck-and-Diagnostics#tpm_da_lockout",
     ),
     "config_integrity": (
-        _("System Configuration Integrity"),
-        _("Audits /etc/tpm-pin/config.conf using lstat() to verify it is a regular root-owned file (not a symlink or group/world-writable) and that at least one PIN scope is active."),
+        _("Settings File Safety"),
+        _("Confirms /etc/tpm-pin/config.conf is a safe administrator-owned file and at least one sign-in option is turned on."),
         "Healthcheck-and-Diagnostics#config_integrity",
     ),
     "tpm_verify_helper": (
-        _("Lockscreen Setuid Helper"),
-        _("Verifies tpm-pin-verify exists as a root-owned setuid executable (mode 04755).\n\n"
-          "• Enables unprivileged desktop screen lockers to verify PINs against the root-protected /dev/tpmrm0 device without leaking sealed keyring passwords."),
+        _("Lock Screen Helper"),
+        _("Checks that the lock screen verification helper (tpm-pin-verify) is installed with the right permissions so screen unlocking works safely."),
         "Healthcheck-and-Diagnostics#tpm_verify_helper",
     ),
     "pam_module": (
-        _("PAM Module Binary"),
-        _("Verifies pam_tpm_pin.so ownership/permissions and performs a live dlopen() + dlsym() load test for all required PAM symbols.\n\n"
-          "• Catches broken OpenSSL/libtss2/PAM ABI mismatches before they can affect logins."),
+        _("Sign-In Module"),
+        _("Verifies the PIN sign-in module (pam_tpm_pin.so) is installed and loads cleanly without missing system libraries."),
         "Healthcheck-and-Diagnostics#pam_module",
     ),
     "pam_integration": (
-        _("System PAM Integration"),
-        _("Parses your distro's live PAM files to verify:\n\n"
-          "• pam_tpm_pin.so is placed BEFORE pam_unix.so\n"
-          "• open_err=ignore is set to prevent lockouts\n"
-          "• [success=N] relative jump offsets align with pam_unix.so\n"
-          "• Passive password sync hook (pam_sm_chauthtok) and Arch system-local-login keyring hooks are intact."),
+        _("System Sign-In Setup"),
+        _("Checks that your Linux sign-in configuration (PAM) is wired up in the right order so both your PIN and regular password work safely."),
         "Healthcheck-and-Diagnostics#pam_integration",
     ),
     "polkit_dropin": (
-        _("Polkit TPM Sandbox Drop-in"),
-        _("Inspects the Polkit action policy file, checks that the systemd drop-in is not masked, verifies PrivateDevices=no, DeviceAllow=/dev/tpmrm0, and ReadWritePaths=-/var/lib/tpm-pin on disk, and queries live 'systemctl show' state."),
+        _("Administrator Prompt Support"),
+        _("Checks that desktop administrator prompts (Polkit) are allowed to talk to your security chip safely."),
         "Healthcheck-and-Diagnostics#polkit_dropin",
     ),
     "data_dir_perms": (
-        _("Credential Storage Directory"),
-        _("Verifies /var/lib/tpm-pin is a real directory owned by root without group/world write permissions."),
+        _("PIN Storage Folder"),
+        _("Confirms the protected folder (/var/lib/tpm-pin) exists with administrator-only write permissions."),
         "Healthcheck-and-Diagnostics#data_dir_perms",
     ),
     "blob_integrity": (
-        _("Sealed Blob & TPM Load"),
-        _("Audits /var/lib/tpm-pin/<uid>/sealed.blob permissions (must be mode 0600, root-owned) and header validity.\n\n"
-          "• When run as administrator, executes a zero-DA-cost live Esys_Load against persistent SRK 0x81005450 (or transient SRK fallback) to prove the TPM can still load your sealed key."),
+        _("Saved PIN File"),
+        _("Checks that your encrypted PIN file is intact and properly protected. Deep Check (Admin) also tests loading it on your security chip."),
         "Healthcheck-and-Diagnostics#blob_integrity",
     ),
     "enrollment_sync": (
-        _("PIN Enrollment & Config Sync"),
-        _("Checks that your enrolled PIN matches active system configuration:\n\n"
-          "• Detects stale keyring passwords after a passwd change\n"
-          "• Detects bind_pcr7 policy changes requiring PIN re-sealing\n"
-          "• Flags missing keyring secret if auto-unlock is enabled."),
+        _("PIN & Settings Sync"),
+        _("Checks whether your saved PIN is up to date with your current password, Boot Protection setting, and Trusted Boot Options."),
         "Healthcheck-and-Diagnostics#enrollment_sync",
     ),
     "secure_boot_pcr7": (
-        _("UEFI Secure Boot & PCR 7"),
-        _("Reads UEFI SecureBoot efivar state, checks live SHA-256 PCR 7 measurements, and verifies that the active boot's PCR 7 digest matches your sealed TPM policy (including multi-boot PolicyOR profiles).\n\n"
-          "• A mismatch means the current bootloader/kernel chain produced a different PCR 7 than the sealed blob."),
+        _("Secure Boot Protection"),
+        _("Checks UEFI Secure Boot status and verifies that your current boot option is trusted by your saved PIN (including multi-boot setups).\n\n"
+          "• If this fails after switching kernels or boot menus, click Trust This Boot."),
         "Healthcheck-and-Diagnostics#secure_boot_pcr7",
     ),
     "tpm_hierarchy_auth": (
-        _("TPM Hierarchy Authorization"),
-        _("When run as admin, inspects firmware TPM Owner (ownerAuthSet) and Lockout (lockoutAuthSet) flags.\n\n"
-          "• Firmware Lockout auth is normal on some laptops and only needed for da-config/da-reset; Owner auth is only needed when sealing/rotating PINs."),
+        _("Security Chip Firmware Passwords"),
+        _("Shown during Deep Check (Admin). Reports whether your BIOS/firmware has TPM Owner or Lockout passwords set."),
         "Healthcheck-and-Diagnostics#tpm_hierarchy_auth",
     ),
     "keyring_pam": (
-        _("Desktop Keyring PAM Modules"),
-        _("Detects installed desktop keyring PAM modules (pam_gnome_keyring.so, pam_kwallet5.so, pam_kwallet6.so) when Auto-Unlock Desktop Keyring is enabled."),
+        _("Password Auto-Unlock Support"),
+        _("Checks that your desktop's saved-password manager (GNOME Keyring or KWallet) is installed when automatic password unlocking is enabled."),
         "Healthcheck-and-Diagnostics#keyring_pam",
     ),
     "cosmic_applet": (
-        _("COSMIC Panel Applet"),
-        _("Shown when COSMIC Desktop is detected. Reports whether tpm-pin-cosmic-applet is installed and whether you opted to pin it to your COSMIC Panel."),
+        _("COSMIC Panel Icon"),
+        _("Shown on COSMIC Desktop. Checks whether the top-bar status icon is installed and turned on in your panel."),
         "Healthcheck-and-Diagnostics#cosmic_applet",
     ),
 }
@@ -962,8 +962,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         header.set_title_widget(switcher_title)
 
         menu = Gio.Menu()
-        menu.append(_("Run Diagnostics"), "win.diagnostics")
-        menu.append(_("Documentation (Wiki)"), "win.wiki")
+        menu.append(_("Run Health Check"), "win.diagnostics")
+        menu.append(_("Help & Documentation"), "win.wiki")
         menu.append(_("About Secure PIN Settings"), "win.about")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
@@ -999,45 +999,22 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         page1.set_icon_name("dialog-password-symbolic")
 
         grp_status = Adw.PreferencesGroup()
-        grp_status.set_title(_("Authentication Status"))
+        grp_status.set_title(_("Your Sign-in PIN"))
         attach_group_info(grp_status, "grp_status")
-
-        self.row_tpm = Adw.ActionRow()
-        self.row_tpm.set_use_markup(False)
-        self.row_tpm.set_title(_("TPM 2.0 Security Processor"))
-        self.row_tpm.set_subtitle(_("Checking hardware..."))
-        self.row_tpm.add_prefix(Gtk.Image.new_from_icon_name("security-high-symbolic"))
-        attach_row_info(self.row_tpm, "row_tpm")
-        grp_status.add(self.row_tpm)
-
-        self.row_hw = Adw.ActionRow()
-        self.row_hw.set_use_markup(False)
-        self.row_hw.set_title(_("Hardware Architecture"))
-        self.row_hw.set_subtitle(_("Detecting..."))
-        self.row_hw.add_prefix(Gtk.Image.new_from_icon_name("computer-symbolic"))
-        attach_row_info(self.row_hw, "row_hw")
-        grp_status.add(self.row_hw)
-
-        self.row_bus = Adw.ActionRow()
-        self.row_bus.set_use_markup(False)
-        self.row_bus.set_title(_("Bus Sniffing Protection"))
-        self.row_bus.set_subtitle(_("Active (AES-128-CFB encrypted transit sessions)"))
-        self.row_bus.add_prefix(Gtk.Image.new_from_icon_name("channel-secure-symbolic"))
-        attach_row_info(self.row_bus, "row_bus")
-        grp_status.add(self.row_bus)
 
         self.row_enroll = Adw.ActionRow()
         self.row_enroll.set_use_markup(False)
-        self.row_enroll.set_title(_("PIN Status"))
-        self.row_enroll.set_subtitle(_("Not enrolled"))
-        self.row_enroll.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
+        self.row_enroll.set_title(_("Your PIN"))
+        self.row_enroll.set_subtitle(_("Checking status…"))
+        self.img_enroll_status = Gtk.Image.new_from_icon_name("avatar-default-symbolic")
+        self.row_enroll.add_prefix(self.img_enroll_status)
         attach_row_info(self.row_enroll, "row_enroll")
 
         self.btn_test = Gtk.Button(label=_("Test PIN"))
         self.btn_test.set_valign(Gtk.Align.CENTER)
         self.btn_test.connect("clicked", self.on_test_pin_clicked)
 
-        self.btn_sync_keyring = Gtk.Button(label=_("Sync Keyring"))
+        self.btn_sync_keyring = Gtk.Button(label=_("Update Saved Password"))
         self.btn_sync_keyring.set_valign(Gtk.Align.CENTER)
         self.btn_sync_keyring.connect("clicked", self.on_sync_keyring_clicked)
 
@@ -1056,17 +1033,49 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             [self.btn_test, self.btn_sync_keyring, self.btn_enroll, self.btn_remove]
         )
         grp_status.add(self.row_enroll_actions)
+
+        self.exp_hardware = Adw.ExpanderRow()
+        self.exp_hardware.set_use_markup(False)
+        self.exp_hardware.set_title(_("Security Chip Details"))
+        self.exp_hardware.set_subtitle(_("Checking security chip…"))
+        self.exp_hardware.add_prefix(Gtk.Image.new_from_icon_name("security-high-symbolic"))
+
+        self.row_tpm = Adw.ActionRow()
+        self.row_tpm.set_use_markup(False)
+        self.row_tpm.set_title(_("Security Chip (TPM 2.0)"))
+        self.row_tpm.set_subtitle(_("Checking hardware…"))
+        self.row_tpm.add_prefix(Gtk.Image.new_from_icon_name("security-high-symbolic"))
+        attach_row_info(self.row_tpm, "row_tpm")
+        self.exp_hardware.add_row(self.row_tpm)
+
+        self.row_hw = Adw.ActionRow()
+        self.row_hw.set_use_markup(False)
+        self.row_hw.set_title(_("Chip Type"))
+        self.row_hw.set_subtitle(_("Detecting…"))
+        self.row_hw.add_prefix(Gtk.Image.new_from_icon_name("computer-symbolic"))
+        attach_row_info(self.row_hw, "row_hw")
+        self.exp_hardware.add_row(self.row_hw)
+
+        self.row_bus = Adw.ActionRow()
+        self.row_bus.set_use_markup(False)
+        self.row_bus.set_title(_("Connection Encryption"))
+        self.row_bus.set_subtitle(_("Encrypted (AES-128-CFB)"))
+        self.row_bus.add_prefix(Gtk.Image.new_from_icon_name("channel-secure-symbolic"))
+        attach_row_info(self.row_bus, "row_bus")
+        self.exp_hardware.add_row(self.row_bus)
+
+        grp_status.add(self.exp_hardware)
         page1.add(grp_status)
 
         grp_scopes = Adw.PreferencesGroup()
-        grp_scopes.set_title(_("Authentication Scope"))
-        grp_scopes.set_description(_("Select where the TPM PIN can be used to authenticate."))
+        grp_scopes.set_title(_("Where You Can Use Your PIN"))
+        grp_scopes.set_description(_("Choose where your PIN works instead of your password. Your password always works as a backup."))
         attach_group_info(grp_scopes, "grp_scopes")
 
         self.sw_login = Adw.SwitchRow()
         self.sw_login.set_use_markup(False)
-        self.sw_login.set_title(_("Login Screen"))
-        self.sw_login.set_subtitle(_("Unlock user session at boot (GDM / SDDM / greetd / LightDM)"))
+        self.sw_login.set_title(_("Sign-In Screen"))
+        self.sw_login.set_subtitle(_("Sign in when you turn on or restart your computer"))
         self.sw_login.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_login"))
         attach_row_info(self.sw_login, "sw_login")
         grp_scopes.add(self.sw_login)
@@ -1074,31 +1083,31 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.sw_lock = Adw.SwitchRow()
         self.sw_lock.set_use_markup(False)
         self.sw_lock.set_title(_("Lock Screen"))
-        self.sw_lock.set_subtitle(_("Unlock locked desktop session"))
+        self.sw_lock.set_subtitle(_("Unlock your screen when you come back"))
         self.sw_lock.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_lockscreen"))
         attach_row_info(self.sw_lock, "sw_lock")
         grp_scopes.add(self.sw_lock)
 
-        self.sw_sudo = Adw.SwitchRow()
-        self.sw_sudo.set_use_markup(False)
-        self.sw_sudo.set_title(_("Sudo & Terminal Elevation"))
-        self.sw_sudo.set_subtitle(_("Authorize sudo, doas, and su commands in terminals"))
-        self.sw_sudo.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_sudo"))
-        attach_row_info(self.sw_sudo, "sw_sudo")
-        grp_scopes.add(self.sw_sudo)
-
         self.sw_polkit = Adw.SwitchRow()
         self.sw_polkit.set_use_markup(False)
-        self.sw_polkit.set_title(_("Polkit Graphical Prompts"))
-        self.sw_polkit.set_subtitle(_("Authorize pkexec and graphical desktop administrator prompts"))
+        self.sw_polkit.set_title(_("Administrator Prompts"))
+        self.sw_polkit.set_subtitle(_("Approve app installs and system setting changes with your PIN"))
         self.sw_polkit.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_polkit"))
         attach_row_info(self.sw_polkit, "sw_polkit")
         grp_scopes.add(self.sw_polkit)
 
+        self.sw_sudo = Adw.SwitchRow()
+        self.sw_sudo.set_use_markup(False)
+        self.sw_sudo.set_title(_("Terminal Admin Commands"))
+        self.sw_sudo.set_subtitle(_("Use your PIN for sudo and other terminal administrator commands"))
+        self.sw_sudo.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_sudo"))
+        attach_row_info(self.sw_sudo, "sw_sudo")
+        grp_scopes.add(self.sw_sudo)
+
         self.sw_keyring = Adw.SwitchRow()
         self.sw_keyring.set_use_markup(False)
-        self.sw_keyring.set_title(_("Auto-Unlock Desktop Keyring"))
-        self.sw_keyring.set_subtitle(_("Automatically unlock GNOME Keyring / COSMIC / KWallet on login"))
+        self.sw_keyring.set_title(_("Unlock Saved Passwords Automatically"))
+        self.sw_keyring.set_subtitle(_("Automatically unlock saved Wi-Fi, browser, and app passwords on sign-in"))
         self.sw_keyring.connect("notify::active", lambda s, p: self.on_config_toggle(s, "enable_keyring_unlock"))
         attach_row_info(self.sw_keyring, "sw_keyring")
         grp_scopes.add(self.sw_keyring)
@@ -1106,14 +1115,14 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         page1.add(grp_scopes)
 
         grp_pam = Adw.PreferencesGroup()
-        grp_pam.set_title(_("System PAM Integration"))
-        grp_pam.set_description(_("Enable or disable the PAM module in system authentication files."))
+        grp_pam.set_title(_("System Sign-In Setup"))
+        grp_pam.set_description(_("Turn PIN sign-in on or off across the whole system."))
         attach_group_info(grp_pam, "grp_pam")
 
         self.sw_pam = Adw.SwitchRow()
         self.sw_pam.set_use_markup(False)
-        self.sw_pam.set_title(_("Enable TPM PIN in PAM"))
-        self.sw_pam.set_subtitle(_("Requires administrative authorization (pkexec)"))
+        self.sw_pam.set_title(_("Enable PIN Sign-In"))
+        self.sw_pam.set_subtitle(_("Asks for your administrator password"))
         self.sw_pam.connect("notify::active", self.on_pam_toggle)
         attach_row_info(self.sw_pam, "sw_pam")
         grp_pam.add(self.sw_pam)
@@ -1123,29 +1132,29 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.sw_cosmic_applet = None
         if is_cosmic_desktop():
             grp_cosmic = Adw.PreferencesGroup()
-            grp_cosmic.set_title(_("COSMIC Desktop"))
-            grp_cosmic.set_description(_("Keep a live TPM PIN & health indicator applet in the COSMIC top panel."))
+            grp_cosmic.set_title(_("COSMIC Top Bar"))
+            grp_cosmic.set_description(_("Keep a quick PIN status icon in your COSMIC panel."))
             attach_group_info(grp_cosmic, "grp_cosmic")
 
             self.sw_cosmic_applet = Adw.SwitchRow()
             self.sw_cosmic_applet.set_use_markup(False)
-            self.sw_cosmic_applet.set_title(_("Show Applet in COSMIC Panel"))
-            self.sw_cosmic_applet.set_subtitle(_("Displays PIN status, live healthcheck warnings, and quick actions"))
+            self.sw_cosmic_applet.set_title(_("Show Status Icon in Panel"))
+            self.sw_cosmic_applet.set_subtitle(_("See PIN status, alerts, and quick actions from your top bar"))
             self.sw_cosmic_applet.connect("notify::active", self.on_cosmic_applet_toggle)
             attach_row_info(self.sw_cosmic_applet, "sw_cosmic_applet")
             grp_cosmic.add(self.sw_cosmic_applet)
             page1.add(grp_cosmic)
 
         self.grp_users = Adw.PreferencesGroup()
-        self.grp_users.set_title(_("Enrolled Users"))
-        self.grp_users.set_description(_("View and manage accounts with a TPM-sealed PIN on this machine."))
+        self.grp_users.set_title(_("Accounts on This Computer"))
+        self.grp_users.set_description(_("Accounts currently set up to sign in with a PIN."))
         attach_group_info(self.grp_users, "grp_users")
 
         self.row_users_ctrl = Adw.ActionRow()
         self.row_users_ctrl.set_use_markup(False)
-        self.row_users_ctrl.set_title(_("System Enrolled Accounts"))
-        self.row_users_ctrl.set_subtitle(_("Showing current user (load all users as administrator)"))
-        self.btn_load_users = Gtk.Button(label=_("Load All Users"))
+        self.row_users_ctrl.set_title(_("PIN Accounts"))
+        self.row_users_ctrl.set_subtitle(_("Showing your account — click to view all accounts on this computer"))
+        self.btn_load_users = Gtk.Button(label=_("Show All Accounts"))
         self.btn_load_users.set_valign(Gtk.Align.CENTER)
         self.btn_load_users.connect("clicked", lambda *_: self.load_enrolled_users(as_root=True))
         self.row_users_ctrl.add_suffix(self.btn_load_users)
@@ -1155,151 +1164,168 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         page1.add(self.grp_users)
         self.view_stack.add_titled_with_icon(page1, "pin", _("PIN & Sign-in"), "dialog-password-symbolic")
 
-        # Page 2: Security & TPM
+        # Page 2: Security
         page2 = Adw.PreferencesPage()
-        page2.set_title(_("Security & TPM"))
+        page2.set_title(_("Security"))
         page2.set_icon_name("system-lock-screen-symbolic")
 
         grp_policy = Adw.PreferencesGroup()
-        grp_policy.set_title(_("PIN Complexity Policy"))
+        grp_policy.set_title(_("PIN Rules"))
         attach_group_info(grp_policy, "grp_policy")
 
         self.sw_digits = Adw.SwitchRow()
         self.sw_digits.set_use_markup(False)
-        self.sw_digits.set_title(_("Digits-Only PIN"))
-        self.sw_digits.set_subtitle(_("Restrict PIN to numeric characters (0-9)"))
+        self.sw_digits.set_title(_("Numbers Only"))
+        self.sw_digits.set_subtitle(_("Use digits (0–9) only so your regular password always works as a backup"))
         self.sw_digits.connect("notify::active", lambda s, p: self.on_config_toggle(s, "digits_only"))
         attach_row_info(self.sw_digits, "sw_digits")
         grp_policy.add(self.sw_digits)
 
         self.sw_simple = Adw.SwitchRow()
         self.sw_simple.set_use_markup(False)
-        self.sw_simple.set_title(_("Block Simple PINs"))
-        self.sw_simple.set_subtitle(_("Reject sequential (1234, 4321) and repeating (1212, 123123) patterns"))
+        self.sw_simple.set_title(_("Block Easy-to-Guess PINs"))
+        self.sw_simple.set_subtitle(_("Prevents obvious patterns like 123456, 111111, or 121212"))
         self.sw_simple.connect("notify::active", lambda s, p: self.on_config_toggle(s, "disallow_simple_pins"))
         attach_row_info(self.sw_simple, "sw_simple")
         grp_policy.add(self.sw_simple)
 
         self.spin_min = Adw.SpinRow.new_with_range(4, 64, 1)
+        self.spin_min.set_use_markup(False)
         self.spin_min.set_title(_("Minimum PIN Length"))
+        self.spin_min.set_subtitle(_("Recommended: 6 digits or more"))
         self.spin_min.connect("notify::value", lambda s, p: self.on_config_set(s, "min_length"))
         attach_row_info(self.spin_min, "spin_min")
         grp_policy.add(self.spin_min)
 
         self.spin_max = Adw.SpinRow.new_with_range(4, 64, 1)
+        self.spin_max.set_use_markup(False)
         self.spin_max.set_title(_("Maximum PIN Length"))
+        self.spin_max.set_subtitle(_("Longest PIN allowed"))
         self.spin_max.connect("notify::value", lambda s, p: self.on_config_set(s, "max_length"))
         attach_row_info(self.spin_max, "spin_max")
         grp_policy.add(self.spin_max)
 
         page2.add(grp_policy)
 
-        grp_tpm = Adw.PreferencesGroup()
-        grp_tpm.set_title(_("Hardware Anti-Hammering & Boot Protection"))
-        attach_group_info(grp_tpm, "grp_tpm")
+        grp_boot = Adw.PreferencesGroup()
+        grp_boot.set_title(_("Boot Protection"))
+        grp_boot.set_description(_("Keeps your PIN locked if your computer starts in an unexpected way."))
 
         self.sw_pcr = Adw.SwitchRow()
         self.sw_pcr.set_use_markup(False)
-        self.sw_pcr.set_title(_("Bind to Secure Boot (PCR 7)"))
-        self.sw_pcr.set_subtitle(_("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with"))
+        self.sw_pcr.set_title(_("Protect PIN with Secure Boot"))
+        self.sw_pcr.set_subtitle(_("Automatically pauses your PIN if boot settings change — your password still works"))
         self.sw_pcr.connect("notify::active", lambda s, p: self.on_config_toggle(s, "bind_pcr7"))
         attach_row_info(self.sw_pcr, "sw_pcr")
-        grp_tpm.add(self.sw_pcr)
+        grp_boot.add(self.sw_pcr)
 
         self.row_pcr7_boots = Adw.ActionRow()
         self.row_pcr7_boots.set_use_markup(False)
-        self.row_pcr7_boots.set_title(_("Authorized Boot Profiles (PCR 7)"))
-        self.row_pcr7_boots.set_subtitle(_("Checking active boot PCR 7 status..."))
+        self.row_pcr7_boots.set_title(_("Trusted Boot Options"))
+        self.row_pcr7_boots.set_subtitle(_("Checking active boot status…"))
         self.btn_manage_pcr7 = Gtk.Button(label=_("Manage…"))
         self.btn_manage_pcr7.set_valign(Gtk.Align.CENTER)
         self.btn_manage_pcr7.connect("clicked", self.on_manage_pcr7_clicked)
         self.row_pcr7_boots.add_suffix(self.btn_manage_pcr7)
-        self.btn_authorize_pcr7 = Gtk.Button(label=_("Authorize Boot"))
+        self.btn_authorize_pcr7 = Gtk.Button(label=_("Trust This Boot"))
         self.btn_authorize_pcr7.set_valign(Gtk.Align.CENTER)
         self.btn_authorize_pcr7.connect("clicked", self.on_authorize_pcr7_clicked)
         self.row_pcr7_boots.add_suffix(self.btn_authorize_pcr7)
         attach_row_info(self.row_pcr7_boots, "row_pcr7_boots")
-        grp_tpm.add(self.row_pcr7_boots)
+        grp_boot.add(self.row_pcr7_boots)
+
+        page2.add(grp_boot)
+
+        grp_tpm = Adw.PreferencesGroup()
+        grp_tpm.set_title(_("Wrong-PIN Lockout Protection"))
+        grp_tpm.set_description(_("Temporarily locks PIN sign-in after too many wrong tries so nobody can guess it."))
+        attach_group_info(grp_tpm, "grp_tpm")
 
         self.row_da = Adw.ActionRow()
         self.row_da.set_use_markup(False)
-        self.row_da.set_title(_("Dictionary Attack Lockout"))
-        self.row_da.set_subtitle(_("Checking hardware lockout status..."))
-        self.btn_reset_da = Gtk.Button(label=_("Reset Lockout"))
+        self.row_da.set_title(_("Lockout Status"))
+        self.row_da.set_subtitle(_("Checking lockout status…"))
+        self.btn_reset_da = Gtk.Button(label=_("Reset Counter"))
         self.btn_reset_da.set_valign(Gtk.Align.CENTER)
         self.btn_reset_da.connect("clicked", self.on_reset_da_clicked)
         self.row_da.add_suffix(self.btn_reset_da)
         attach_row_info(self.row_da, "row_da")
         grp_tpm.add(self.row_da)
 
+        self.exp_da_advanced = Adw.ExpanderRow()
+        self.exp_da_advanced.set_use_markup(False)
+        self.exp_da_advanced.set_title(_("Advanced Lockout Settings"))
+        self.exp_da_advanced.set_subtitle(_("Customize attempt limit and cooldown timers"))
+
         self.spin_da_tries = Adw.SpinRow.new_with_range(1, 1000, 1)
         self.spin_da_tries.set_use_markup(False)
-        self.spin_da_tries.set_title(_("Max Failed Attempts"))
-        self.spin_da_tries.set_subtitle(_("Hardware TPM failures allowed before lockout"))
+        self.spin_da_tries.set_title(_("Allowed Wrong Attempts"))
+        self.spin_da_tries.set_subtitle(_("Wrong tries allowed before temporary lockout"))
         self.spin_da_tries.connect("notify::value", self._on_da_spin_changed)
         attach_row_info(self.spin_da_tries, "spin_da_tries")
-        grp_tpm.add(self.spin_da_tries)
+        self.exp_da_advanced.add_row(self.spin_da_tries)
 
         self.spin_da_recovery = Adw.SpinRow.new_with_range(1, 2592000, 60)
         self.spin_da_recovery.set_use_markup(False)
-        self.spin_da_recovery.set_title(_("Attempt Cooldown (seconds)"))
+        self.spin_da_recovery.set_title(_("Wait Time Per Wrong Try"))
         self.spin_da_recovery.set_subtitle(_format_duration(600))
         self.spin_da_recovery.connect("notify::value", self._on_da_spin_changed)
         attach_row_info(self.spin_da_recovery, "spin_da_recovery")
-        grp_tpm.add(self.spin_da_recovery)
+        self.exp_da_advanced.add_row(self.spin_da_recovery)
 
         self.spin_da_lockout = Adw.SpinRow.new_with_range(1, 2592000, 3600)
         self.spin_da_lockout.set_use_markup(False)
-        self.spin_da_lockout.set_title(_("Lockout Recovery (seconds)"))
+        self.spin_da_lockout.set_title(_("Full Lockout Duration"))
         self.spin_da_lockout.set_subtitle(_format_duration(86400))
         self.spin_da_lockout.connect("notify::value", self._on_da_spin_changed)
         attach_row_info(self.spin_da_lockout, "spin_da_lockout")
-        grp_tpm.add(self.spin_da_lockout)
+        self.exp_da_advanced.add_row(self.spin_da_lockout)
 
         self.row_da_apply = Adw.ActionRow()
         self.row_da_apply.set_use_markup(False)
-        self.row_da_apply.set_title(_("Apply Hardware DA Policy"))
-        self.row_da_apply.set_subtitle(_("Saves policy and programs TPM Dictionary Attack parameters (requires pkexec)"))
-        self.btn_apply_da = Gtk.Button(label=_("Apply DA Policy"))
+        self.row_da_apply.set_title(_("Save Lockout Settings"))
+        self.row_da_apply.set_subtitle(_("Applies changes to your security chip (asks for administrator password)"))
+        self.btn_apply_da = Gtk.Button(label=_("Save Settings"))
         self.btn_apply_da.add_css_class("suggested-action")
         self.btn_apply_da.set_valign(Gtk.Align.CENTER)
         self.btn_apply_da.set_sensitive(False)
         self.btn_apply_da.connect("clicked", self.on_apply_da_clicked)
         self.row_da_apply.add_suffix(self.btn_apply_da)
         attach_row_info(self.row_da_apply, "row_da_apply")
-        grp_tpm.add(self.row_da_apply)
+        self.exp_da_advanced.add_row(self.row_da_apply)
 
+        grp_tpm.add(self.exp_da_advanced)
         page2.add(grp_tpm)
-        self.view_stack.add_titled_with_icon(page2, "security", _("Security & TPM"), "system-lock-screen-symbolic")
+        self.view_stack.add_titled_with_icon(page2, "security", _("Security"), "system-lock-screen-symbolic")
 
-        # Page 3: Diagnostics
+        # Page 3: Health Check
         page3 = Adw.PreferencesPage()
-        page3.set_title(_("Diagnostics"))
+        page3.set_title(_("Health Check"))
         page3.set_icon_name("utilities-system-monitor-symbolic")
 
         grp_diag_ctrl = Adw.PreferencesGroup()
         grp_diag_ctrl.set_title(_("System Health Check"))
-        grp_diag_ctrl.set_description(_("Inspect TPM hardware, setuid helper, PAM stack, Polkit drop-ins, and enrollment sync."))
+        grp_diag_ctrl.set_description(_("Verify that your security chip, sign-in setup, and PIN are working properly."))
         attach_group_info(grp_diag_ctrl, "grp_diag_ctrl")
 
         self.row_diag_summary = Adw.ActionRow()
         self.row_diag_summary.set_use_markup(False)
-        self.row_diag_summary.set_title(_("Diagnostics Ready"))
-        self.row_diag_summary.set_subtitle(_("Click Run Diagnostics to inspect your configuration."))
+        self.row_diag_summary.set_title(_("Ready to Check"))
+        self.row_diag_summary.set_subtitle(_("Click Check Now to inspect your setup."))
         self.row_diag_summary.add_prefix(Gtk.Image.new_from_icon_name("utilities-system-monitor-symbolic"))
         attach_row_info(self.row_diag_summary, "grp_diag_ctrl")
 
-        self.btn_diag_run = Gtk.Button(label=_("Run Diagnostics"))
+        self.btn_diag_run = Gtk.Button(label=_("Check Now"))
         self.btn_diag_run.add_css_class("suggested-action")
         self.btn_diag_run.set_valign(Gtk.Align.CENTER)
         self.btn_diag_run.connect("clicked", lambda *_: self.run_diagnostics(as_root=False))
 
-        self.btn_diag_root = Gtk.Button(label=_("Run as Admin"))
+        self.btn_diag_root = Gtk.Button(label=_("Deep Check (Admin)"))
         self.btn_diag_root.set_valign(Gtk.Align.CENTER)
         self.btn_diag_root.connect("clicked", lambda *_: self.run_diagnostics(as_root=True))
 
         self.btn_diag_copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        self.btn_diag_copy.set_tooltip_text(_("Copy Diagnostic Report"))
+        self.btn_diag_copy.set_tooltip_text(_("Copy Report"))
         self.btn_diag_copy.set_valign(Gtk.Align.CENTER)
         self.btn_diag_copy.set_sensitive(False)
         self.btn_diag_copy.connect("clicked", self.on_copy_diag_clicked)
@@ -1315,7 +1341,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.grp_diag_results.set_title(_("Check Results"))
         page3.add(self.grp_diag_results)
 
-        self.view_stack.add_titled_with_icon(page3, "diagnostics", _("Diagnostics"), "utilities-system-monitor-symbolic")
+        self.view_stack.add_titled_with_icon(page3, "diagnostics", _("Health Check"), "utilities-system-monitor-symbolic")
 
     def _on_tab_changed(self, stack, pspec):
         if stack.get_visible_child_name() == "diagnostics" and not self._diag_loaded_once:
@@ -1348,41 +1374,41 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
         self._banner_action = None
         if not host_ok:
-            self.banner.set_title(_("Host service (tpm-pin-ctl) is not installed on the host system."))
+            self.banner.set_title(_("System service (tpm-pin-ctl) is not installed on this computer."))
             self.banner.set_button_label("")
             self.banner.set_revealed(True)
         elif locked_out:
-            self.banner.set_title(_("TPM Dictionary Attack lockout is active. Reset the lockout counter to re-enable PIN sign-in."))
-            self.banner.set_button_label(_("Reset Lockout"))
+            self.banner.set_title(_("PIN sign-in is temporarily locked after too many wrong tries."))
+            self.banner.set_button_label(_("Unlock PIN"))
             self._banner_action = "reset_da"
             self.banner.set_revealed(True)
         elif pcr7_mismatch:
-            self.banner.set_title(_("Current boot's Secure Boot PCR 7 does not match your sealed PIN policy. Authorize this boot profile and re-enroll your PIN."))
-            self.banner.set_button_label(_("Authorize Boot"))
+            self.banner.set_title(_("Your PIN is paused because you started from a different boot option."))
+            self.banner.set_button_label(_("Trust This Boot"))
             self._banner_action = "authorize_pcr7"
             self.banner.set_revealed(True)
         elif enrolled and keyring_stale:
-            self.banner.set_title(_("Your login password changed since enrollment. Sync your keyring password to restore auto-unlock."))
-            self.banner.set_button_label(_("Sync Keyring"))
+            self.banner.set_title(_("Your account password changed — update it to keep automatic password unlock working."))
+            self.banner.set_button_label(_("Update Saved Password"))
             self._banner_action = "sync_keyring"
             self.banner.set_revealed(True)
         elif enrolled and not pam_enabled:
-            self.banner.set_title(_("Your PIN is enrolled, but PAM integration is currently disabled."))
-            self.banner.set_button_label(_("Enable PAM"))
+            self.banner.set_title(_("Your PIN is ready, but PIN sign-in is currently turned off."))
+            self.banner.set_button_label(_("Turn On PIN Sign-In"))
             self._banner_action = "enable_pam"
             self.banner.set_revealed(True)
         elif enrolled and (bind_pcr7 != pcr7_bound):
-            self.banner.set_title(_("PCR 7 policy changed since enrollment. Re-seal your PIN to apply the updated Secure Boot binding."))
-            self.banner.set_button_label(_("Change PIN"))
+            self.banner.set_title(_("Boot protection changed — update your PIN to apply the new setting."))
+            self.banner.set_button_label(_("Update PIN"))
             self._banner_action = "change_pin"
             self.banner.set_revealed(True)
         elif enrolled and enable_keyring and not keyring_saved:
-            self.banner.set_title(_("Keyring auto-unlock is enabled, but no login password is sealed yet."))
-            self.banner.set_button_label(_("Re-enroll PIN"))
+            self.banner.set_title(_("Automatic password unlock is on, but needs your account password once."))
+            self.banner.set_button_label(_("Set Up Auto-Unlock"))
             self._banner_action = "reenroll"
             self.banner.set_revealed(True)
         elif not tpm_ok:
-            self.banner.set_title(_("No TPM 2.0 device detected. Hardware-backed PIN enrollment is unavailable."))
+            self.banner.set_title(_("No compatible security chip (TPM 2.0) was found on this computer."))
             self.banner.set_button_label("")
             self.banner.set_revealed(True)
         else:
@@ -1437,60 +1463,77 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             bus_enc = self.state.get("bus_encryption", "Active (AES-128-CFB)")
             host_ok = self.state.get("host_installed", True)
 
-            owner_auth_note = _(" (ownerAuthSet — owner password required)") if self.state.get("owner_auth_set", False) else ""
+            owner_auth_note = _(" (owner password required)") if self.state.get("owner_auth_set", False) else ""
             if not host_ok:
-                self.row_tpm.set_subtitle(_("Host service not installed (install tpm-pin on host system)"))
-                self.row_hw.set_subtitle(_("Flatpak Sandbox (Host Integration)"))
-                self.row_bus.set_subtitle(_("Host daemon missing"))
+                self.exp_hardware.set_subtitle(_("System service not installed"))
+                self.row_tpm.set_subtitle(_("System service not installed (install tpm-pin on this computer)"))
+                self.row_hw.set_subtitle(_("Flatpak Sandbox"))
+                self.row_bus.set_subtitle(_("System service missing"))
                 self.btn_enroll.set_sensitive(False)
             elif not tpm_ok:
                 self.btn_enroll.set_sensitive(False)
-                self.row_tpm.set_subtitle(_("TPM 2.0 not detected — PIN enrollment disabled"))
+                self.exp_hardware.set_subtitle(_("No compatible security chip found"))
+                self.row_tpm.set_subtitle(_("No TPM 2.0 chip detected — PIN sign-in is unavailable"))
                 self.row_hw.set_subtitle(hw_type)
-                self.row_bus.set_subtitle(_("Inactive (No TPM device)"))
+                self.row_bus.set_subtitle(_("Inactive (no security chip)"))
             elif not tpm_accessible:
                 self.btn_enroll.set_sensitive(True)
-                self.row_tpm.set_subtitle(_("%s — TPM detected (hardware protected — root/helper access)") % mfg)
+                self.exp_hardware.set_subtitle(_("Security chip active & encrypted"))
+                self.row_tpm.set_subtitle(_("%s — Active (managed by system helper)") % mfg)
                 self.row_hw.set_subtitle(hw_type)
                 self.row_bus.set_subtitle(bus_enc)
             else:
                 self.btn_enroll.set_sensitive(True)
+                self.exp_hardware.set_subtitle(_("Security chip active & encrypted"))
                 self.row_tpm.set_subtitle(_("%s — Hardware security active%s") % (mfg, owner_auth_note))
                 self.row_hw.set_subtitle(hw_type)
                 self.row_bus.set_subtitle(bus_enc)
 
             distro = self.state.get("distro", "Linux")
-            self.sw_pam.set_subtitle(_("Detected system: %s — Requires administrative authorization (pkexec)") % distro)
+            self.sw_pam.set_subtitle(_("Detected system: %s — asks for administrator permission") % distro)
 
             user_name = self.state.get("user", "unknown")
             if user_name and user_name != "unknown":
-                self.row_enroll.set_title(_("PIN Status (%s)") % user_name)
+                self.row_enroll.set_title(_("Your PIN (%s)") % user_name)
             else:
-                self.row_enroll.set_title(_("PIN Status"))
+                self.row_enroll.set_title(_("Your PIN"))
 
             enrolled = self.state.get("is_enrolled", False)
+            locked_out = self.state.get("is_locked_out", False)
             pcr7_mismatch = (
                 enrolled
                 and self.state.get("pcr7_bound", False)
                 and self.state.get("pcr7_match_checked", False)
                 and not self.state.get("pcr7_matches", False)
             )
+            self.img_enroll_status.remove_css_class("success")
+            self.img_enroll_status.remove_css_class("warning")
             if enrolled:
-                details = [_("PIN configured and hardware-bound")]
-                if self.state.get("pcr7_bound", False):
-                    if pcr7_mismatch:
-                        details.append(_("PCR 7 Mismatch"))
-                    elif int(self.state.get("pcr7_sealed_count", 0)) > 1:
-                        details.append(_("PCR 7 Bound (%d boots)") % int(self.state.get("pcr7_sealed_count", 1)))
-                    else:
-                        details.append(_("PCR 7 Bound"))
-                if self.state.get("keyring_pwd_saved", False):
-                    if self.state.get("keyring_pwd_stale", False):
-                        details.append(_("Keyring Out of Sync"))
-                    else:
-                        details.append(_("Keyring Auto-Unlock"))
-                self.row_enroll.set_subtitle(" • ".join(details))
-                self.btn_enroll.set_label(_("Authorize Boot") if pcr7_mismatch else _("Change PIN"))
+                if locked_out:
+                    self.img_enroll_status.set_from_icon_name("dialog-warning-symbolic")
+                    self.img_enroll_status.add_css_class("warning")
+                    self.row_enroll.set_subtitle(_("Temporarily locked after too many wrong tries"))
+                elif pcr7_mismatch:
+                    self.img_enroll_status.set_from_icon_name("dialog-warning-symbolic")
+                    self.img_enroll_status.add_css_class("warning")
+                    self.row_enroll.set_subtitle(_("Paused on this boot option — click Trust This Boot to enable it here"))
+                else:
+                    self.img_enroll_status.set_from_icon_name("emblem-ok-symbolic")
+                    self.img_enroll_status.add_css_class("success")
+                    details = [_("Active and ready")]
+                    if self.state.get("pcr7_bound", False):
+                        sealed_n = int(self.state.get("pcr7_sealed_count", 0))
+                        if sealed_n > 1:
+                            details.append(_("Boot protection (%d boots)") % sealed_n)
+                        else:
+                            details.append(_("Boot protection on"))
+                    if self.state.get("keyring_pwd_saved", False):
+                        if self.state.get("keyring_pwd_stale", False):
+                            details.append(_("Saved password needs update"))
+                        else:
+                            details.append(_("Auto-unlocks passwords"))
+                    self.row_enroll.set_subtitle(" • ".join(details))
+                self.btn_enroll.set_label(_("Trust This Boot") if pcr7_mismatch else _("Change PIN"))
                 self.btn_test.set_visible(True)
                 self.btn_test.set_sensitive(host_ok and tpm_ok)
                 self.btn_sync_keyring.set_visible(bool(self.state.get("enable_keyring_unlock", True)))
@@ -1498,23 +1541,29 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self.btn_remove.set_visible(True)
                 self.btn_remove.set_sensitive(host_ok)
             else:
-                self.row_enroll.set_subtitle(_("No PIN configured for this account"))
+                self.img_enroll_status.set_from_icon_name("dialog-password-symbolic")
+                self.row_enroll.set_subtitle(_("No PIN set up yet — create one for faster sign-in"))
                 self.btn_enroll.set_label(_("Set Up PIN"))
                 self.btn_test.set_visible(False)
                 self.btn_sync_keyring.set_visible(False)
                 self.btn_remove.set_visible(False)
 
-            locked_out = self.state.get("is_locked_out", False)
             failed_tries = self.state.get("failed_tries", 0)
             max_tries = self.state.get("max_tries", 0)
             da_cfg_tries = self.state.get("da_max_tries", 5)
-            lockout_auth_note = _(" • lockoutAuthSet") if self.state.get("lockout_auth_set", False) else ""
+            lockout_auth_note = _(" • lockout password set") if self.state.get("lockout_auth_set", False) else ""
             if locked_out:
-                self.row_da.set_subtitle(_("LOCKED OUT (%d/%d failed attempts) — Click Reset Lockout%s") % (failed_tries, max_tries, lockout_auth_note))
+                self.row_da.set_subtitle(_("Temporarily locked after too many wrong tries (%d of %d) — click Unlock PIN%s") % (failed_tries, max_tries, lockout_auth_note))
+                self.btn_reset_da.set_label(_("Unlock PIN"))
+                self.btn_reset_da.add_css_class("suggested-action")
             elif max_tries > 0:
-                self.row_da.set_subtitle(_("Ready (%d/%d hardware attempts used, policy max: %d)%s") % (failed_tries, max_tries, da_cfg_tries, lockout_auth_note))
+                self.row_da.set_subtitle(_("Ready — %d of %d wrong tries used%s") % (failed_tries, max_tries, lockout_auth_note))
+                self.btn_reset_da.set_label(_("Reset Counter"))
+                self.btn_reset_da.remove_css_class("suggested-action")
             else:
-                self.row_da.set_subtitle(_("%d max failed attempts before hardware rate-limit%s") % (da_cfg_tries, lockout_auth_note))
+                self.row_da.set_subtitle(_("Locks after %d wrong tries%s") % (da_cfg_tries, lockout_auth_note))
+                self.btn_reset_da.set_label(_("Reset Counter"))
+                self.btn_reset_da.remove_css_class("suggested-action")
 
             self.btn_reset_da.set_sensitive(host_ok and tpm_ok)
             self.btn_load_users.set_sensitive(host_ok)
@@ -1530,13 +1579,13 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 applet_installed = is_cosmic_applet_installed() and not self._is_flatpak()
                 self.sw_cosmic_applet.set_sensitive(applet_installed)
                 if applet_installed:
-                    self.sw_cosmic_applet.set_subtitle(_("Displays PIN status, live healthcheck warnings, and quick actions"))
+                    self.sw_cosmic_applet.set_subtitle(_("Shows PIN status, warnings, and quick actions in the top bar"))
                     self.sw_cosmic_applet.set_active(is_cosmic_panel_applet_enabled())
                 elif self._is_flatpak():
-                    self.sw_cosmic_applet.set_subtitle(_("Configure panel applets in COSMIC Settings when running from Flatpak"))
+                    self.sw_cosmic_applet.set_subtitle(_("Manage panel items in COSMIC Settings when running from Flatpak"))
                     self.sw_cosmic_applet.set_active(False)
                 else:
-                    self.sw_cosmic_applet.set_subtitle(_("Panel applet binary not installed (tpm-pin-cosmic-applet)"))
+                    self.sw_cosmic_applet.set_subtitle(_("Top bar icon is not installed (tpm-pin-cosmic-applet)"))
                     self.sw_cosmic_applet.set_active(False)
 
             self.sw_digits.set_active(bool(self.state.get("digits_only", True)))
@@ -1546,40 +1595,53 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self.sw_pcr.set_active(bool(self.state.get("bind_pcr7", False)))
             sb_state = int(self.state.get("secure_boot_state", -1))
             if sb_state == 0:
-                self.sw_pcr.set_subtitle(_("UEFI Secure Boot is currently disabled — PCR 7 binding may not protect boot integrity"))
+                self.sw_pcr.set_subtitle(_("Secure Boot is currently turned off in your computer's firmware"))
             elif sb_state == 1 and self.state.get("pcr7_checked", False) and not self.state.get("pcr7_populated", True):
-                self.sw_pcr.set_subtitle(_("UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes"))
+                self.sw_pcr.set_subtitle(_("Secure Boot is on, but your security chip did not record a boot measurement"))
             else:
-                self.sw_pcr.set_subtitle(_("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with"))
+                self.sw_pcr.set_subtitle(_("Automatically pauses your PIN if startup files or Secure Boot change"))
 
             pcr7_cur = self.state.get("pcr7_current", "")
-            pcr7_prefix = pcr7_cur[:12] + "…" if pcr7_cur else _("unavailable")
             pcr7_sealed_n = int(self.state.get("pcr7_sealed_count", 0))
             pcr7_cfg_n = int(self.state.get("pcr7_config_count", 0))
             if not host_ok or not tpm_ok:
-                self.row_pcr7_boots.set_subtitle(_("TPM 2.0 device unavailable"))
+                self.row_pcr7_boots.set_subtitle(_("Security chip unavailable"))
                 self.btn_manage_pcr7.set_sensitive(False)
                 self.btn_authorize_pcr7.set_sensitive(False)
                 self.btn_authorize_pcr7.remove_css_class("suggested-action")
             elif pcr7_mismatch:
                 self.row_pcr7_boots.set_subtitle(
-                    _("MISMATCH: Current PCR 7 (%s) is not in %d sealed profile(s) — authorize this boot & re-seal")
-                    % (pcr7_prefix, pcr7_sealed_n or 1)
+                    _("This boot option isn't trusted yet — click Trust This Boot to enable your PIN here")
                 )
                 self.btn_manage_pcr7.set_sensitive(True)
                 self.btn_authorize_pcr7.set_sensitive(True)
                 self.btn_authorize_pcr7.add_css_class("suggested-action")
-            else:
+            elif pcr7_sealed_n > 0:
+                if pcr7_sealed_n == 1:
+                    self.row_pcr7_boots.set_subtitle(_("1 boot option trusted (up to 8 supported)"))
+                else:
+                    self.row_pcr7_boots.set_subtitle(_("%d boot options trusted (up to 8 supported)") % pcr7_sealed_n)
+                self.btn_manage_pcr7.set_sensitive(True)
+                self.btn_authorize_pcr7.set_sensitive(bool(pcr7_cur))
+                self.btn_authorize_pcr7.remove_css_class("suggested-action")
+            elif pcr7_cfg_n > 0:
                 self.row_pcr7_boots.set_subtitle(
-                    _("Current: %s • Sealed: %d boot(s) • Configured: %d/8")
-                    % (pcr7_prefix, pcr7_sealed_n, pcr7_cfg_n)
+                    _("%d boot option(s) saved — turn on Boot Protection or update your PIN to apply") % pcr7_cfg_n
                 )
+                self.btn_manage_pcr7.set_sensitive(True)
+                self.btn_authorize_pcr7.set_sensitive(bool(pcr7_cur))
+                self.btn_authorize_pcr7.remove_css_class("suggested-action")
+            else:
+                self.row_pcr7_boots.set_subtitle(_("Manage dual-boot or multiple kernels (up to 8 boot options)"))
                 self.btn_manage_pcr7.set_sensitive(True)
                 self.btn_authorize_pcr7.set_sensitive(bool(pcr7_cur))
                 self.btn_authorize_pcr7.remove_css_class("suggested-action")
 
             da_rec = int(self.state.get("da_recovery_time", 600))
             da_lock = int(self.state.get("da_lockout_recovery", 86400))
+            self.exp_da_advanced.set_subtitle(
+                _("Limit: %d wrong tries • %s cooldown") % (int(da_cfg_tries), _format_duration(da_rec))
+            )
             self.spin_da_tries.set_value(int(da_cfg_tries))
             self.spin_da_recovery.set_value(da_rec)
             self.spin_da_recovery.set_subtitle(_format_duration(da_rec))
@@ -1632,17 +1694,17 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self._update_banner()
                 if self.state.get("is_enrolled", False):
                     if key == "bind_pcr7":
-                        self.add_toast(Adw.Toast.new(_("Use 'Change PIN' to re-seal your PIN with the updated PCR 7 setting.")))
+                        self.add_toast(Adw.Toast.new(_("Update your PIN to apply the new boot protection setting.")))
                     elif key == "enable_keyring_unlock":
                         self.btn_sync_keyring.set_visible(bool(value))
                         if value and not self.state.get("keyring_pwd_saved", False):
-                            self.add_toast(Adw.Toast.new(_("Use 'Re-enroll PIN' to seal your login password for keyring auto-unlock.")))
+                            self.add_toast(Adw.Toast.new(_("Click 'Set Up Auto-Unlock' to save your account password.")))
             else:
                 self._updating_ui = True
                 switch.set_active(not value)
                 self._updating_ui = False
                 if msg:
-                    self._show_alert(_("Configuration Update Failed"), msg)
+                    self._show_alert(_("Could Not Save Setting"), msg)
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["config", "set", key, "true" if value else "false"], on_done, need_root=True)
@@ -1674,7 +1736,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 spin.set_value(self.state.get(key, 4))
                 self._updating_ui = False
                 if msg:
-                    self._show_alert(_("Configuration Update Failed"), msg)
+                    self._show_alert(_("Could Not Save Setting"), msg)
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["config", "set", key, str(val)], on_done, need_root=True)
@@ -1700,10 +1762,10 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self.spin_da_lockout.set_sensitive(True)
                 if ok:
                     self.refresh_ui_async()
-                    self.add_toast(Adw.Toast.new(_("TPM Dictionary Attack parameters updated.")))
+                    self.add_toast(Adw.Toast.new(_("Lockout settings saved.")))
                 else:
                     self._update_da_apply_sensitive()
-                    self._show_alert(_("DA Policy Update Failed"), msg or _("Failed to update TPM DA parameters."))
+                    self._show_alert(_("Could Not Save Lockout Settings"), msg or _("Failed to update lockout settings."))
                 return GLib.SOURCE_REMOVE
 
             cmd = [
@@ -1721,8 +1783,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         if self.state.get("lockout_auth_set", False):
             LockoutAuthDialog(
                 self,
-                _("Apply DA Policy"),
-                _("Enter the TPM Lockout hierarchy password to update hardware anti-hammering parameters."),
+                _("Save Lockout Settings"),
+                _("Enter your security chip lockout password to update these limits."),
                 execute_apply,
             ).present()
         else:
@@ -1743,10 +1805,10 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self._updating_ui = True
                 switch.set_active(not active)
                 self._updating_ui = False
-                self._show_alert(_("PAM Configuration Error"), msg)
+                self._show_alert(_("Sign-In Setup Error"), msg)
             else:
                 self.refresh_ui_async()
-                self.add_toast(Adw.Toast.new(_("PAM integration enabled.") if active else _("PAM integration disabled.")))
+                self.add_toast(Adw.Toast.new(_("PIN sign-in turned on.") if active else _("PIN sign-in turned off.")))
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["pam", cmd], on_done, need_root=True)
@@ -1758,9 +1820,9 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         try:
             toggle_cosmic_panel_applet(active)
             if active:
-                self.add_toast(Adw.Toast.new(_("COSMIC Panel applet enabled.")))
+                self.add_toast(Adw.Toast.new(_("Top bar icon added.")))
             else:
-                self.add_toast(Adw.Toast.new(_("COSMIC Panel applet removed.")))
+                self.add_toast(Adw.Toast.new(_("Top bar icon removed.")))
         except Exception as exc:
             self._updating_ui = True
             switch.set_active(not active)
@@ -1781,9 +1843,9 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 btn.set_sensitive(True)
                 if ok:
                     self.refresh_ui_async()
-                    self.add_toast(Adw.Toast.new(_("TPM Dictionary Attack lockout counter reset.")))
+                    self.add_toast(Adw.Toast.new(_("Wrong-PIN lockout cleared.")))
                 else:
-                    self._show_alert(_("Lockout Reset Failed"), msg)
+                    self._show_alert(_("Could Not Unlock PIN"), msg)
                 return GLib.SOURCE_REMOVE
 
             cmd = ["da-reset"]
@@ -1796,8 +1858,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         if self.state.get("lockout_auth_set", False):
             LockoutAuthDialog(
                 self,
-                _("Reset Lockout"),
-                _("Enter the TPM Lockout hierarchy password to reset the hardware lockout counter."),
+                _("Unlock PIN"),
+                _("Enter your security chip lockout password to clear the wrong-PIN lockout."),
                 execute_reset,
             ).present()
         else:
@@ -1848,9 +1910,9 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                     self.btn_test.set_sensitive(True)
                     self.btn_sync_keyring.set_sensitive(True)
                     if not ok and msg:
-                        self._show_alert(_("Remove PIN Failed"), msg)
+                        self._show_alert(_("Could Not Remove PIN"), msg)
                     elif ok:
-                        self.add_toast(Adw.Toast.new(_("PIN enrollment removed.")))
+                        self.add_toast(Adw.Toast.new(_("PIN removed.")))
                         self._users_loaded_as_root = False
                     self.refresh_ui_async()
                     return GLib.SOURCE_REMOVE
@@ -1887,18 +1949,18 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self._clear_user_rows()
             if self._users_loaded_as_root or os.geteuid() == 0:
                 self.row_users_ctrl.set_subtitle(
-                    _("Showing all enrolled system accounts (%d found)") % len(users)
+                    _("Showing all accounts with a PIN (%d found)") % len(users)
                 )
             else:
                 self.row_users_ctrl.set_subtitle(
-                    _("Showing current user (load all users as administrator)")
+                    _("Showing your account — click Load All Users to view other accounts")
                 )
 
             if not users:
                 empty_row = Adw.ActionRow()
                 empty_row.set_use_markup(False)
-                empty_row.set_title(_("No enrolled users found"))
-                empty_row.set_subtitle(_("Enroll a PIN above to register an account."))
+                empty_row.set_title(_("No accounts have a PIN yet"))
+                empty_row.set_subtitle(_("Set up a PIN above to add one for your account."))
                 self.grp_users.add(empty_row)
                 self._user_rows.append(empty_row)
                 return GLib.SOURCE_REMOVE
@@ -1908,11 +1970,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 uid_val = entry.get("uid", "")
                 tags = []
                 if entry.get("pcr7_bound", False):
-                    tags.append(_("PCR 7 Bound"))
+                    tags.append(_("Boot Protection"))
                 if entry.get("keyring_pwd_saved", False):
-                    tags.append(_("Keyring Auto-Unlock"))
+                    tags.append(_("Auto-Unlock Passwords"))
                 if not tags:
-                    tags.append(_("Hardware PIN Enrolled"))
+                    tags.append(_("PIN Active"))
 
                 row = Adw.ActionRow()
                 row.set_use_markup(False)
@@ -1951,12 +2013,12 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                         if row_widget in self._user_rows:
                             self.grp_users.remove(row_widget)
                             self._user_rows.remove(row_widget)
-                        self.add_toast(Adw.Toast.new(_("PIN enrollment removed for %s.") % target_user))
+                        self.add_toast(Adw.Toast.new(_("PIN removed for %s.") % target_user))
                         self.refresh_ui_async()
                     else:
                         row_widget.set_sensitive(True)
                         if msg:
-                            self._show_alert(_("Remove PIN Failed"), msg)
+                            self._show_alert(_("Could Not Remove PIN"), msg)
                     return GLib.SOURCE_REMOVE
 
                 self.run_ctl_async(["remove", "--user", target_user], on_done, need_root=True)
@@ -1972,8 +2034,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
     def run_diagnostics(self, as_root=False):
         self.btn_diag_run.set_sensitive(False)
         self.btn_diag_root.set_sensitive(False)
-        self.row_diag_summary.set_title(_("Running Diagnostics…"))
-        self.row_diag_summary.set_subtitle(_("Inspecting TPM hardware, PAM integration, and system configuration"))
+        self.row_diag_summary.set_title(_("Checking Your Setup…"))
+        self.row_diag_summary.set_subtitle(_("Checking security chip, sign-in setup, and saved settings"))
 
         target_user = self.state.get("user")
         cmd = ["doctor", "--json"]
@@ -1993,8 +2055,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                     parsed = None
 
             if parsed is None:
-                self.row_diag_summary.set_title(_("Diagnostics Failed"))
-                self.row_diag_summary.set_subtitle(err or out or _("Unable to run tpm-pin-ctl doctor."))
+                self.row_diag_summary.set_title(_("Health Check Failed"))
+                self.row_diag_summary.set_subtitle(err or out or _("Could not run the health check."))
                 self.btn_diag_copy.set_sensitive(False)
                 self._last_diag_report = ""
                 return GLib.SOURCE_REMOVE
@@ -2006,15 +2068,15 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
             if failed > 0:
                 self.row_diag_summary.set_title(
-                    _("%d Issue Detected") % failed if failed == 1 else _("%d Issues Detected") % failed
+                    _("%d Issue Found") % failed if failed == 1 else _("%d Issues Found") % failed
                 )
             elif warned > 0:
                 self.row_diag_summary.set_title(
-                    _("Healthy with %d Warning") % warned if warned == 1 else _("Healthy with %d Warnings") % warned
+                    _("%d Item Needs Attention") % warned if warned == 1 else _("%d Items Need Attention") % warned
                 )
             else:
-                self.row_diag_summary.set_title(_("All Systems Healthy"))
-            self.row_diag_summary.set_subtitle(_("%d passed • %d warnings • %d failures") % (passed, warned, failed))
+                self.row_diag_summary.set_title(_("Everything Looks Good"))
+            self.row_diag_summary.set_subtitle(_("%d passed • %d warnings • %d issues") % (passed, warned, failed))
 
             icon_map = {
                 "pass": ("emblem-ok-symbolic", "success"),
@@ -2051,17 +2113,17 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
                 if status in ("warn", "fail"):
                     if check_id in ("pam_integration", "polkit_dropin"):
-                        btn_fix = Gtk.Button(label=_("Repair PAM"))
+                        btn_fix = Gtk.Button(label=_("Fix Sign-In Setup"))
                         btn_fix.set_valign(Gtk.Align.CENTER)
                         btn_fix.connect("clicked", self._on_diag_repair_pam)
                         row.add_suffix(btn_fix)
                     elif check_id == "enrollment_sync" and self.state.get("keyring_pwd_stale", False):
-                        btn_fix = Gtk.Button(label=_("Sync Keyring"))
+                        btn_fix = Gtk.Button(label=_("Update Saved Password"))
                         btn_fix.set_valign(Gtk.Align.CENTER)
                         btn_fix.connect("clicked", lambda *_: SyncKeyringDialog(self).present())
                         row.add_suffix(btn_fix)
                     elif check_id == "secure_boot_pcr7" and status == "fail":
-                        btn_fix = Gtk.Button(label=_("Authorize Boot"))
+                        btn_fix = Gtk.Button(label=_("Trust This Boot"))
                         btn_fix.set_valign(Gtk.Align.CENTER)
                         btn_fix.connect("clicked", self.on_authorize_pcr7_clicked)
                         row.add_suffix(btn_fix)
@@ -2087,11 +2149,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         def on_done(ok, msg):
             btn.set_sensitive(True)
             if ok:
-                self.add_toast(Adw.Toast.new(_("PAM & Polkit integration repaired.")))
+                self.add_toast(Adw.Toast.new(_("Sign-in setup repaired.")))
                 self.refresh_ui_async()
                 self.run_diagnostics(as_root=False)
             else:
-                self._show_alert(_("Repair Failed"), msg or _("Failed to run tpm-pin-ctl pam enable."))
+                self._show_alert(_("Could Not Fix Sign-In Setup"), msg or _("Failed to repair sign-in setup."))
             return GLib.SOURCE_REMOVE
 
         self.run_ctl_async(["pam", "enable"], on_done, need_root=True)
@@ -2102,7 +2164,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         display = Gdk.Display.get_default()
         if display:
             display.get_clipboard().set(self._last_diag_report)
-            self.add_toast(Adw.Toast.new(_("Diagnostic report copied to clipboard.")))
+            self.add_toast(Adw.Toast.new(_("Health check report copied to clipboard.")))
 
     def on_about_clicked(self):
         if hasattr(Adw, "AboutDialog"):
@@ -2153,9 +2215,9 @@ class EnrollPinDialog(Adw.Window):
         self.authorize_pcr7 = bool(authorize_pcr7)
         self._on_completed = on_completed
         if self.authorize_pcr7:
-            self.set_title(_("Authorize Boot & Re-seal PIN"))
+            self.set_title(_("Trust This Boot & Update PIN"))
         else:
-            self.set_title(_("Re-enroll PIN") if parent_win.state.get("is_enrolled", False) else _("Set Up PIN"))
+            self.set_title(_("Update Your PIN") if parent_win.state.get("is_enrolled", False) else _("Set Up Your PIN"))
         self.set_default_size(480, 520)
         self.parent_win = parent_win
         self.need_pwd = bool(self.parent_win.state.get("enable_keyring_unlock", True))
@@ -2169,33 +2231,38 @@ class EnrollPinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
+        pin_hint = _format_pin_rules_hint(self.parent_win.state)
         if self.authorize_pcr7:
-            grp.set_title(_("Authorize Current Boot Profile"))
+            grp.set_title(_("Trust This Boot Option"))
             grp.set_description(
-                _("Records this boot's Secure Boot PCR 7 alongside existing boot profile(s) and re-seals your PIN in a single step.")
+                _("Adds this boot option to your trusted list and updates your PIN so it works here too. %s") % pin_hint
             )
         else:
-            grp.set_title(_("Enter PIN Details"))
+            grp.set_title(_("Create Your PIN"))
             if self.need_pwd:
-                grp.set_description(_("Your current login password is verified locally and sealed inside the TPM for keyring auto-unlock."))
+                grp.set_description(
+                    _("Your account password is checked locally and saved inside the security chip so saved passwords unlock automatically. %s") % pin_hint
+                )
+            else:
+                grp.set_description(pin_hint)
 
         self.row_owner_auth = Adw.PasswordEntryRow()
-        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        self.row_owner_auth.set_title(_("Security Chip Owner Password"))
         attach_row_info(self.row_owner_auth, "dlg_owner_auth")
         if self.need_owner_auth:
             grp.add(self.row_owner_auth)
 
         self.row_pwd = Adw.PasswordEntryRow()
-        self.row_pwd.set_title(_("Current Login Password"))
+        self.row_pwd.set_title(_("Account Password"))
         attach_row_info(self.row_pwd, "dlg_login_pwd")
         self.row_pwd_confirm = Adw.PasswordEntryRow()
-        self.row_pwd_confirm.set_title(_("Confirm Login Password"))
+        self.row_pwd_confirm.set_title(_("Confirm Account Password"))
         if self.need_pwd:
             grp.add(self.row_pwd)
             grp.add(self.row_pwd_confirm)
 
         self.row_pin = Adw.PasswordEntryRow()
-        self.row_pin.set_title(_("New PIN"))
+        self.row_pin.set_title(_("Choose a PIN"))
         attach_row_info(self.row_pin, "dlg_new_pin")
         grp.add(self.row_pin)
 
@@ -2223,7 +2290,7 @@ class EnrollPinDialog(Adw.Window):
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_save = Gtk.Button(label=_("Authorize & Seal PIN") if self.authorize_pcr7 else _("Save PIN"))
+        self.btn_save = Gtk.Button(label=_("Trust & Save PIN") if self.authorize_pcr7 else _("Save PIN"))
         self.btn_save.add_css_class("suggested-action")
         self.btn_save.connect("clicked", self.on_save)
         btn_box.append(self.btn_save)
@@ -2297,15 +2364,15 @@ class EnrollPinDialog(Adw.Window):
                 self.close()
                 self.parent_win.refresh_ui_async()
                 toast_msg = (
-                    _("Boot profile authorized and PIN sealed in TPM 2.0.")
+                    _("This boot is now trusted and your PIN is ready.")
                     if self.authorize_pcr7
-                    else _("PIN enrolled and sealed in TPM 2.0.")
+                    else _("Your PIN is set up and ready to use.")
                 )
                 self.parent_win.add_toast(Adw.Toast.new(toast_msg))
                 if callable(self._on_completed):
                     self._on_completed()
             else:
-                self._show_err(_("Enrollment failed: %s") % msg)
+                self._show_err(_("Could not save PIN: %s") % msg)
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -2339,11 +2406,14 @@ class ChangePinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title(_("Rotate TPM PIN"))
-        grp.set_description(_("Verify your current PIN to re-seal a new PIN while preserving any saved keyring password."))
+        grp.set_title(_("Update Your PIN"))
+        grp.set_description(
+            _("Enter your current PIN to choose a new one. Your saved passwords stay linked automatically. %s")
+            % _format_pin_rules_hint(self.parent_win.state)
+        )
 
         self.row_owner_auth = Adw.PasswordEntryRow()
-        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        self.row_owner_auth.set_title(_("Security Chip Owner Password"))
         attach_row_info(self.row_owner_auth, "dlg_owner_auth")
         if self.need_owner_auth:
             grp.add(self.row_owner_auth)
@@ -2372,12 +2442,12 @@ class ChangePinDialog(Adw.Window):
         btn_box.set_margin_top(16)
         btn_box.set_margin_bottom(8)
 
-        self.btn_sync_kr = Gtk.Button(label=_("Sync Keyring…"))
+        self.btn_sync_kr = Gtk.Button(label=_("Update Saved Password…"))
         self.btn_sync_kr.set_visible(bool(self.parent_win.state.get("enable_keyring_unlock", True)))
         self.btn_sync_kr.connect("clicked", self.on_switch_sync_keyring)
         btn_box.append(self.btn_sync_kr)
 
-        self.btn_reenroll = Gtk.Button(label=_("Re-enroll…"))
+        self.btn_reenroll = Gtk.Button(label=_("Set Up Again…"))
         self.btn_reenroll.connect("clicked", self.on_switch_reenroll)
         btn_box.append(self.btn_reenroll)
 
@@ -2464,11 +2534,11 @@ class ChangePinDialog(Adw.Window):
             self.parent_win.refresh_ui_async()
             if ok:
                 self.close()
-                self.parent_win.add_toast(Adw.Toast.new(_("PIN changed and re-sealed in TPM 2.0.")))
+                self.parent_win.add_toast(Adw.Toast.new(_("PIN updated.")))
                 if callable(self._on_completed):
                     self._on_completed()
             else:
-                self._show_err(msg or _("Failed to change PIN."))
+                self._show_err(msg or _("Could not change PIN."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -2488,7 +2558,7 @@ class Pcr7ProfilesDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title(_("Authorized Boot Profiles (PCR 7)"))
+        self.set_title(_("Trusted Boot Options"))
         self.set_default_size(580, 580)
         self.parent_win = parent_win
         self._busy = False
@@ -2508,7 +2578,7 @@ class Pcr7ProfilesDialog(Adw.Window):
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
         self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        self.btn_refresh.set_tooltip_text(_("Refresh PCR 7 Profiles"))
+        self.btn_refresh.set_tooltip_text(_("Refresh Trusted Boot Options"))
         self.btn_refresh.connect("clicked", lambda *_: self.refresh())
         header.pack_end(self.btn_refresh)
         toolbar.add_top_bar(header)
@@ -2516,19 +2586,21 @@ class Pcr7ProfilesDialog(Adw.Window):
         page = Adw.PreferencesPage()
 
         self.grp_active = Adw.PreferencesGroup()
-        self.grp_active.set_title(_("Active Boot PCR 7"))
+        self.grp_active.set_title(_("This Boot Session"))
         self.grp_active.set_description(
-            _("Each UEFI boot path or kernel/bootloader signing chain produces a SHA-256 PCR 7 measurement.")
+            _("Each operating system or kernel you start from has its own boot fingerprint. Trust this boot so your PIN works here too.")
         )
         self.row_current = Adw.ActionRow()
         self.row_current.set_use_markup(False)
-        self.row_current.set_title(_("Loading current PCR 7…"))
+        self.row_current.set_title(_("Checking current boot…"))
+        self.img_current = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
+        self.row_current.add_prefix(self.img_current)
         self.btn_copy_cur = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
         self.btn_copy_cur.set_valign(Gtk.Align.CENTER)
-        self.btn_copy_cur.set_tooltip_text(_("Copy full SHA-256 digest"))
+        self.btn_copy_cur.set_tooltip_text(_("Copy full boot ID"))
         self.btn_copy_cur.connect("clicked", lambda *_: self._copy_digest(self._data.get("pcr7_current", "")))
         self.row_current.add_suffix(self.btn_copy_cur)
-        self.btn_auth_cur = Gtk.Button(label=_("Authorize & Re-seal"))
+        self.btn_auth_cur = Gtk.Button(label=_("Trust This Boot"))
         self.btn_auth_cur.set_valign(Gtk.Align.CENTER)
         self.btn_auth_cur.connect("clicked", self._on_authorize_cur)
         self.row_current.add_suffix(self.btn_auth_cur)
@@ -2536,33 +2608,38 @@ class Pcr7ProfilesDialog(Adw.Window):
         page.add(self.grp_active)
 
         self.grp_profiles = Adw.PreferencesGroup()
-        self.grp_profiles.set_title(_("Authorized Boot Profiles"))
-        self.grp_profiles.set_description(_("Up to 8 SHA-256 PCR 7 digests can be bound simultaneously via TPM2_PolicyOR."))
+        self.grp_profiles.set_title(_("Trusted Boot List"))
+        self.grp_profiles.set_description(_("Your PIN can work across up to 8 different boot options (such as dual-boot or multiple kernels)."))
         page.add(self.grp_profiles)
 
         self.grp_manage = Adw.PreferencesGroup()
-        self.grp_manage.set_title(_("Add or Reset Profiles"))
+        self.exp_advanced = Adw.ExpanderRow()
+        self.exp_advanced.set_use_markup(False)
+        self.exp_advanced.set_title(_("Advanced Options"))
+        self.exp_advanced.set_subtitle(_("Manually add a boot ID or reset the trusted list"))
+        self.exp_advanced.set_expanded(False)
 
         self.entry_digest = Adw.EntryRow()
-        self.entry_digest.set_title(_("Add SHA-256 PCR 7 Digest (64 hex)"))
+        self.entry_digest.set_title(_("Add Boot ID Manually (64-character hex)"))
         self.entry_digest.connect("entry-activated", self._on_add_digest)
         self.btn_add_digest = Gtk.Button(label=_("Add"))
         self.btn_add_digest.set_valign(Gtk.Align.CENTER)
         self.btn_add_digest.connect("clicked", self._on_add_digest)
         self.entry_digest.add_suffix(self.btn_add_digest)
-        self.grp_manage.add(self.entry_digest)
+        self.exp_advanced.add_row(self.entry_digest)
 
         self.row_clear = Adw.ActionRow()
         self.row_clear.set_use_markup(False)
-        self.row_clear.set_title(_("Clear Configured Profiles"))
-        self.row_clear.set_subtitle(_("Removes all entries from pcr7_digests in config.conf (re-seal to apply)"))
-        self.btn_clear = Gtk.Button(label=_("Clear All"))
+        self.row_clear.set_title(_("Reset to Current Boot Only"))
+        self.row_clear.set_subtitle(_("Clears all extra boot options from the saved list (update your PIN afterwards to apply)"))
+        self.btn_clear = Gtk.Button(label=_("Reset List"))
         self.btn_clear.add_css_class("destructive-action")
         self.btn_clear.set_valign(Gtk.Align.CENTER)
         self.btn_clear.connect("clicked", self._on_clear_all)
         self.row_clear.add_suffix(self.btn_clear)
-        self.grp_manage.add(self.row_clear)
+        self.exp_advanced.add_row(self.row_clear)
 
+        self.grp_manage.add(self.exp_advanced)
         page.add(self.grp_manage)
         toolbar.set_content(page)
         self.toast_overlay.set_child(toolbar)
@@ -2577,7 +2654,7 @@ class Pcr7ProfilesDialog(Adw.Window):
         display = Gdk.Display.get_default()
         if display is not None:
             display.get_clipboard().set(val)
-            self.toast_overlay.add_toast(Adw.Toast.new(_("SHA-256 digest copied to clipboard.")))
+            self.toast_overlay.add_toast(Adw.Toast.new(_("Boot ID copied to clipboard.")))
 
     def _clear_profile_rows(self):
         for r in self._profile_rows:
@@ -2621,22 +2698,34 @@ class Pcr7ProfilesDialog(Adw.Window):
         configured = [d.upper() for d in self._data.get("configured_digests", []) if d]
         is_enrolled = bool(self.parent_win.state.get("is_enrolled", False))
 
+        self.img_current.remove_css_class("success")
+        self.img_current.remove_css_class("warning")
         if cur:
-            self.row_current.set_title(_short_digest(cur))
             self.row_current.set_tooltip_text(cur)
             if is_enrolled and pcr7_bound and match_checked:
-                sub = _("Matched by sealed TPM policy") if matches else _("MISMATCH — current boot is not authorized in sealed TPM policy")
+                if matches:
+                    self.img_current.set_from_icon_name("emblem-ok-symbolic")
+                    self.img_current.add_css_class("success")
+                    self.row_current.set_title(_("PIN works on this boot"))
+                else:
+                    self.img_current.set_from_icon_name("dialog-warning-symbolic")
+                    self.img_current.add_css_class("warning")
+                    self.row_current.set_title(_("New boot option — PIN is paused"))
             elif is_enrolled and not pcr7_bound:
-                sub = _("PIN is currently enrolled without PCR 7 binding")
+                self.img_current.set_from_icon_name("dialog-information-symbolic")
+                self.row_current.set_title(_("Boot protection is off"))
             else:
-                sub = _("Current active boot SHA-256 PCR 7")
-            self.row_current.set_subtitle(sub)
+                self.img_current.set_from_icon_name("dialog-information-symbolic")
+                self.row_current.set_title(_("Active boot option"))
+            self.row_current.set_subtitle(_("Boot ID: %s") % _short_digest(cur))
             self.btn_copy_cur.set_sensitive(True)
             self.btn_auth_cur.set_sensitive(not self._busy)
         else:
+            self.img_current.set_from_icon_name("dialog-warning-symbolic")
+            self.img_current.add_css_class("warning")
             self.row_current.set_title(_("Unavailable"))
             self.row_current.set_tooltip_text("")
-            self.row_current.set_subtitle(_("Could not read SHA-256 PCR 7 from TPM or sysfs"))
+            self.row_current.set_subtitle(_("Could not read this boot's fingerprint from your security chip"))
             self.btn_copy_cur.set_sensitive(False)
             self.btn_auth_cur.set_sensitive(False)
 
@@ -2646,7 +2735,7 @@ class Pcr7ProfilesDialog(Adw.Window):
             self.btn_auth_cur.remove_css_class("suggested-action")
 
         self._clear_profile_rows()
-        self.grp_profiles.set_title(_("Authorized Boot Profiles (%d / 8)") % len(configured))
+        self.grp_profiles.set_title(_("Trusted Boot List (%d of 8)") % len(configured))
 
         cfg_set = set(configured)
         sealed_set = set(sealed)
@@ -2660,30 +2749,32 @@ class Pcr7ProfilesDialog(Adw.Window):
         if not merged:
             empty_row = Adw.ActionRow()
             empty_row.set_use_markup(False)
-            empty_row.set_title(_("No multi-boot profiles configured"))
-            empty_row.set_subtitle(_("Enrollment binds only to the active boot unless additional PCR 7 profiles are added."))
+            empty_row.set_title(_("Only your current boot is trusted"))
+            empty_row.set_subtitle(_("Click Trust This Boot above after switching to another OS or kernel to add it here."))
             self.grp_profiles.add(empty_row)
             self._profile_rows.append(empty_row)
         else:
-            for d in merged:
+            for idx, d in enumerate(merged, start=1):
                 row = Adw.ActionRow()
                 row.set_use_markup(False)
-                row.set_title(_short_digest(d))
+                if cur and d == cur:
+                    row.set_title(_("Current Boot Option"))
+                else:
+                    row.set_title(_("Boot Option #%d") % idx)
                 row.set_tooltip_text(d)
                 badges = []
                 if cur and d == cur:
-                    badges.append(_("Current Boot"))
+                    badges.append(_("Active now"))
                 if d in sealed_set:
-                    badges.append(_("Sealed in TPM"))
+                    badges.append(_("Ready"))
                 elif d in cfg_set:
-                    badges.append(_("Pending Re-seal"))
-                if d in sealed_set and d not in cfg_set:
-                    badges.append(_("Sealed Only"))
+                    badges.append(_("Waiting for PIN update"))
+                badges.append(_short_digest(d))
                 row.set_subtitle(" • ".join(badges))
 
                 btn_cp = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
                 btn_cp.set_valign(Gtk.Align.CENTER)
-                btn_cp.set_tooltip_text(_("Copy full SHA-256 digest"))
+                btn_cp.set_tooltip_text(_("Copy full boot ID"))
                 btn_cp.connect("clicked", lambda _b, val=d: self._copy_digest(val))
                 row.add_suffix(btn_cp)
 
@@ -2705,9 +2796,9 @@ class Pcr7ProfilesDialog(Adw.Window):
         if needs_reseal:
             sync_row = Adw.ActionRow()
             sync_row.set_use_markup(False)
-            sync_row.set_title(_("TPM Blob Re-seal Needed"))
-            sync_row.set_subtitle(_("Configured profiles differ from the sealed TPM policy. Re-seal to apply changes."))
-            btn_reseal = Gtk.Button(label=_("Re-seal PIN"))
+            sync_row.set_title(_("Apply Changes to PIN"))
+            sync_row.set_subtitle(_("Your trusted boot list changed. Update your PIN to apply it."))
+            btn_reseal = Gtk.Button(label=_("Update PIN Now"))
             btn_reseal.add_css_class("suggested-action")
             btn_reseal.set_valign(Gtk.Align.CENTER)
             btn_reseal.connect("clicked", self._on_reseal_clicked)
@@ -2733,14 +2824,14 @@ class Pcr7ProfilesDialog(Adw.Window):
             return
         raw = self.entry_digest.get_text().strip().upper()
         if not _is_valid_sha256_hex(raw):
-            self._show_err(_("Enter a valid 64-character hexadecimal SHA-256 PCR 7 digest."))
+            self._show_err(_("Please enter a valid 64-character hexadecimal boot ID."))
             return
         configured = [d.upper() for d in self._data.get("configured_digests", []) if d]
         if raw in configured:
-            self.toast_overlay.add_toast(Adw.Toast.new(_("That PCR 7 digest is already configured.")))
+            self.toast_overlay.add_toast(Adw.Toast.new(_("That boot option is already in your trusted list.")))
             return
         if len(configured) >= 8:
-            self._show_err(_("Maximum of 8 authorized PCR 7 boot profiles already configured."))
+            self._show_err(_("You already have the maximum of 8 trusted boot options."))
             return
 
         self._set_busy(True)
@@ -2757,9 +2848,9 @@ class Pcr7ProfilesDialog(Adw.Window):
                 self.entry_digest.set_text("")
                 self.parent_win.refresh_ui_async()
                 self.refresh()
-                self.toast_overlay.add_toast(Adw.Toast.new(_("PCR 7 digest added. Re-seal your PIN to apply.")))
+                self.toast_overlay.add_toast(Adw.Toast.new(_("Boot option added. Update your PIN to apply.")))
             else:
-                self._show_err(msg or _("Failed to add PCR 7 digest."))
+                self._show_err(msg or _("Could not add boot option."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True)
@@ -2776,9 +2867,9 @@ class Pcr7ProfilesDialog(Adw.Window):
             if ok:
                 self.parent_win.refresh_ui_async()
                 self.refresh()
-                self.toast_overlay.add_toast(Adw.Toast.new(_("PCR 7 profile removed. Re-seal your PIN to apply.")))
+                self.toast_overlay.add_toast(Adw.Toast.new(_("Boot option removed. Update your PIN to apply.")))
             else:
-                self._show_err(msg or _("Failed to remove PCR 7 profile."))
+                self._show_err(msg or _("Could not remove boot option."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(["pcr7", "remove", hex_digest], on_done, need_root=True)
@@ -2788,11 +2879,11 @@ class Pcr7ProfilesDialog(Adw.Window):
             return
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading=_("Clear Configured PCR 7 Profiles?"),
-            body=_("This clears pcr7_digests in /etc/tpm-pin/config.conf. Re-seal your PIN afterwards to bind only to the active boot.")
+            heading=_("Reset Trusted Boot List?"),
+            body=_("This removes all extra boot options from your saved list. Update your PIN afterwards so it only works on this boot.")
         )
         dialog.add_response("cancel", _("Cancel"))
-        dialog.add_response("clear", _("Clear All"))
+        dialog.add_response("clear", _("Reset List"))
         dialog.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
 
         def on_resp(d, resp):
@@ -2806,9 +2897,9 @@ class Pcr7ProfilesDialog(Adw.Window):
                     if ok:
                         self.parent_win.refresh_ui_async()
                         self.refresh()
-                        self.toast_overlay.add_toast(Adw.Toast.new(_("Configured PCR 7 profiles cleared.")))
+                        self.toast_overlay.add_toast(Adw.Toast.new(_("Trusted boot list reset.")))
                     else:
-                        self._show_err(msg or _("Failed to clear PCR 7 profiles."))
+                        self._show_err(msg or _("Could not reset trusted boot list."))
                     return GLib.SOURCE_REMOVE
 
                 self.parent_win.run_ctl_async(["pcr7", "clear"], on_done, need_root=True)
@@ -2819,7 +2910,7 @@ class Pcr7ProfilesDialog(Adw.Window):
     def _show_err(self, msg):
         dialog = Adw.MessageDialog(
             transient_for=self,
-            heading=_("PCR 7 Profiles"),
+            heading=_("Trusted Boot Options"),
             body=msg
         )
         dialog.add_response("ok", _("OK"))
@@ -2831,7 +2922,7 @@ class VerifyPinDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title(_("Test PIN"))
+        self.set_title(_("Test Your PIN"))
         self.set_default_size(440, 290)
         self.parent_win = parent_win
         self._busy = False
@@ -2843,8 +2934,8 @@ class VerifyPinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title(_("Verify Enrolled PIN"))
-        grp.set_description(_("Test unsealing your key against the hardware TPM 2.0."))
+        grp.set_title(_("Check That Your PIN Works"))
+        grp.set_description(_("Enter your PIN below to make sure your security chip accepts it."))
 
         self.row_pin = Adw.PasswordEntryRow()
         self.row_pin.set_title(_("Current PIN"))
@@ -2899,11 +2990,11 @@ class VerifyPinDialog(Adw.Window):
             if ok:
                 self.close()
                 if "keyring password successfully unsealed" in (msg or "").lower():
-                    self.parent_win.add_toast(Adw.Toast.new(_("PIN verified against TPM 2.0 (keyring unsealed).")))
+                    self.parent_win.add_toast(Adw.Toast.new(_("PIN works! Automatic password unlock is also ready.")))
                 else:
-                    self.parent_win.add_toast(Adw.Toast.new(_("PIN verified against TPM 2.0.")))
+                    self.parent_win.add_toast(Adw.Toast.new(_("PIN works!")))
             else:
-                self._show_err(msg or _("PIN verification failed."))
+                self._show_err(msg or _("PIN did not match."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -2923,7 +3014,7 @@ class SyncKeyringDialog(Adw.Window):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title(_("Sync Keyring Password"))
+        self.set_title(_("Update Saved Login Password"))
         self.set_default_size(480, 480)
         self.parent_win = parent_win
         self.need_owner_auth = bool(self.parent_win.state.get("owner_auth_set", False))
@@ -2936,11 +3027,11 @@ class SyncKeyringDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title(_("Re-seal Login Password"))
-        grp.set_description(_("Verify your current PIN and updated login password to restore automatic desktop keyring unlocking."))
+        grp.set_title(_("Keep Saved Passwords Unlocking Automatically"))
+        grp.set_description(_("Enter your current PIN and your updated account password so Wi-Fi and app passwords keep unlocking automatically."))
 
         self.row_owner_auth = Adw.PasswordEntryRow()
-        self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
+        self.row_owner_auth.set_title(_("Security Chip Owner Password"))
         attach_row_info(self.row_owner_auth, "dlg_owner_auth")
         if self.need_owner_auth:
             grp.add(self.row_owner_auth)
@@ -2950,12 +3041,12 @@ class SyncKeyringDialog(Adw.Window):
         grp.add(self.row_pin)
 
         self.row_pwd = Adw.PasswordEntryRow()
-        self.row_pwd.set_title(_("Current Login Password"))
+        self.row_pwd.set_title(_("Account Password"))
         attach_row_info(self.row_pwd, "dlg_login_pwd")
         grp.add(self.row_pwd)
 
         self.row_pwd_confirm = Adw.PasswordEntryRow()
-        self.row_pwd_confirm.set_title(_("Confirm Login Password"))
+        self.row_pwd_confirm.set_title(_("Confirm Account Password"))
         grp.add(self.row_pwd_confirm)
 
         if self.need_owner_auth:
@@ -2973,7 +3064,7 @@ class SyncKeyringDialog(Adw.Window):
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_sync = Gtk.Button(label=_("Sync Keyring"))
+        self.btn_sync = Gtk.Button(label=_("Save Password"))
         self.btn_sync.add_css_class("suggested-action")
         self.btn_sync.connect("clicked", self.on_sync)
         btn_box.append(self.btn_sync)
@@ -3034,9 +3125,9 @@ class SyncKeyringDialog(Adw.Window):
             self.parent_win.refresh_ui_async()
             if ok:
                 self.close()
-                self.parent_win.add_toast(Adw.Toast.new(_("Keyring password synced in TPM 2.0.")))
+                self.parent_win.add_toast(Adw.Toast.new(_("Saved login password updated.")))
             else:
-                self._show_err(msg or _("Failed to sync keyring password."))
+                self._show_err(msg or _("Could not update saved login password."))
             return GLib.SOURCE_REMOVE
 
         self.parent_win.run_ctl_async(cmd, on_done, need_root=True, input_text=input_data)
@@ -3123,11 +3214,11 @@ def main():
             "Usage:\n"
             "  tpm-pin-settings [options]\n\n"
             "Options:\n"
-            "  --diagnostics     Open directly to the Diagnostics tab and run health checks\n"
-            "  --verify          Open the Test PIN dialog (when enrolled)\n"
-            "  --sync-keyring    Open the Sync Keyring Password dialog (when enrolled)\n"
+            "  --diagnostics     Open directly to the Health Check tab and run checks\n"
+            "  --verify          Open the Test Your PIN dialog (when enrolled)\n"
+            "  --sync-keyring    Open the Update Saved Login Password dialog (when enrolled)\n"
             "  --setup           Open the Set Up PIN / Change PIN dialog\n"
-            "  --pcr7            Open the Authorized Boot Profiles (PCR 7) manager\n"
+            "  --pcr7            Open the Trusted Boot Options manager\n"
             "  -V, --version     Print application version and exit\n"
             "  -h, --help        Show this help message and exit\n"
         )
