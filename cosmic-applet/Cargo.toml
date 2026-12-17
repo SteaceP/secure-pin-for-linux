@@ -1,6 +1,6 @@
 [package]
 name = "tpm-pin-cosmic-applet"
-version = "1.0.13"
+version = "1.0.14"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Native COSMIC Panel applet for Secure PIN for Linux (TPM 2.0)"

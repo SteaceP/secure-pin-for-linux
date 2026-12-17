@@ -35,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.14" date="2026-12-17">
+      <description>
+        <p>Release 1.0.14: Multi-boot Secure Boot PCR 7 support and friendlier Settings GUI — adds TPM2_PolicyOR multi-boot PCR 7 sealing (up to 8 boot profiles) with live PCR 7 mismatch detection across the C engine, CLI, COSMIC Panel applet, and GUI; adds single-step tpm-pin-ctl enroll --authorize-pcr7 and the Trusted Boot Options (--pcr7) manager; and redesigns tpm-pin-settings with a PIN-first layout, collapsible Security Chip Details and Advanced Lockout Settings, live PIN rule hints, and plain-English banners, popovers, and dialogs.</p>
+      </description>
+    </release>
     <release version="1.0.13" date="2026-12-16">
       <description>
         <p>Release 1.0.13: Hardened live healthchecks, opt-in COSMIC Panel applet, expanded CLI manpages, and Wiki integration — upgrades tpm-pin-ctl doctor to a 15-point live check (--strict, remediation hints, persistent SRK / Esys_Load blob verification, sysfs PCR 7 measurement, PAM rule/jump audit, live dlopen/dlsym, and live systemd Polkit check), adds an opt-in native Rust/libcosmic COSMIC Panel applet and toggle in Settings, adds detailed info icon popovers with direct GitHub Wiki links and wrapping action button bars, and expands CLI/GUI man pages.</p>

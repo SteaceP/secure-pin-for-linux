@@ -1,6 +1,6 @@
 # Secure PIN for Linux (`tpm-pin`) Wiki
 
-Welcome to the official documentation for **Secure PIN for Linux** (`tpm-pin` v1.0.13) — a Windows Hello–style, hardware-backed PIN authentication system powered by **TPM 2.0**.
+Welcome to the official documentation for **Secure PIN for Linux** (`tpm-pin` v1.0.14) — a Windows Hello–style, hardware-backed PIN authentication system powered by **TPM 2.0**.
 
 > [!WARNING]
 > **System Authentication Integration**

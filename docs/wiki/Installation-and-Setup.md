@@ -25,7 +25,7 @@ cd secure-pin-for-linux
 ./build.sh -c -t --arch
 
 # Install the generated Arch / CachyOS package
-pkexec pacman -U dist/tpm-pin-1.0.13-1-x86_64.pkg.tar.zst
+pkexec pacman -U dist/tpm-pin-1.0.14-1-x86_64.pkg.tar.zst
 ```
 
 Other package targets:
