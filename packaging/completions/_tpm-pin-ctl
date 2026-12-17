@@ -12,6 +12,7 @@ _tpm_pin_ctl() {
         'list:List enrolled users'
         'doctor:Run diagnostics across TPM, PAM, Polkit, and permissions'
         'pam:Enable, disable, or inspect system PAM integration'
+        'pcr7:Inspect or manage multi-boot SHA-256 PCR 7 profiles'
         'da-reset:Reset TPM Dictionary Attack lockout counter'
         'da-config:Configure TPM Dictionary Attack protection thresholds'
         'config:Inspect or update configuration settings'
@@ -29,6 +30,7 @@ _tpm_pin_ctl() {
         enable_polkit
         enable_keyring_unlock
         bind_pcr7
+        pcr7_digests
         da_max_tries
         da_recovery_time
         da_lockout_recovery
@@ -71,6 +73,21 @@ _tpm_pin_ctl() {
                 _describe -t pam-actions 'pam action' pam_actions
             elif [[ "$words[3]" == "disable" ]]; then
                 _arguments '--uninstall[Remove package-level masks during uninstall]'
+            fi
+            ;;
+        pcr7)
+            if (( CURRENT == 3 )); then
+                local -a pcr7_actions
+                pcr7_actions=(
+                    'list:List current and configured PCR 7 profiles'
+                    'status:Show PCR 7 policy match status'
+                    'add:Authorize current boot (or --digest) PCR 7 profile'
+                    'remove:Remove a configured PCR 7 profile'
+                    'clear:Clear all configured PCR 7 profiles'
+                )
+                _describe -t pcr7-actions 'pcr7 action' pcr7_actions
+            else
+                _arguments '--json[Output JSON]' '--user[Target username]:username:_users' '--digest[64-hex SHA-256 PCR 7 digest]:digest:'
             fi
             ;;
         da-reset)

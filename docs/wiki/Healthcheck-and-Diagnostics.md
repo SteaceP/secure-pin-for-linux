@@ -57,11 +57,11 @@ Audits `/var/lib/tpm-pin/<uid>/sealed.blob` permissions (`0600`, root-owned, non
 
 ### enrollment_sync
 
-Checks configuration consistency: detects stale keyring passwords after a `passwd` change (with a one-click **Sync Keyring** button), detects `bind_pcr7` config drift requiring `Change PIN`, and warns if `enable_keyring_unlock = true` without a sealed login password.
+Checks configuration consistency: detects stale keyring passwords after a `passwd` change (with a one-click **Sync Keyring** button), detects `bind_pcr7` or `pcr7_digests` config drift requiring PIN re-sealing, and warns if `enable_keyring_unlock = true` without a sealed login password.
 
 ### secure_boot_pcr7
 
-Inspects UEFI SecureBoot efivar state and reads `/sys/class/tpm/tpm0/pcr-sha256/7` to verify SHA-256 PCR 7 is non-zero and properly measured when Secure Boot or `bind_pcr7` is active.
+Inspects UEFI SecureBoot efivar state, reads `/sys/class/tpm/tpm0/pcr-sha256/7`, and verifies that the active boot's SHA-256 PCR 7 digest matches the user's sealed TPM policy (supporting both single-boot `PolicyPCR` and multi-boot `PolicyOR` profiles). Reports a failure with one-click/one-command remediation if the active boot entry is not authorized.
 
 ### tpm_hierarchy_auth
 

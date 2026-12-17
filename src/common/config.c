@@ -94,7 +94,7 @@ bool tpm_pin_config_load(const char *path, tpm_pin_config_t *cfg) {
     }
 
     bool saw_enable_polkit = false;
-    char line[512];
+    char line[1024];
     while (fgets(line, sizeof(line), f)) {
         size_t line_len = strlen(line);
         if (line_len > 0 && line[line_len - 1] != '\n' && !feof(f)) {
@@ -144,6 +144,13 @@ bool tpm_pin_config_load(const char *path, tpm_pin_config_t *cfg) {
             cfg->enable_keyring_unlock = parse_bool(val);
         } else if (strcasecmp(key, "bind_pcr7") == 0) {
             cfg->bind_pcr7 = parse_bool(val);
+        } else if (strcasecmp(key, "pcr7_digests") == 0) {
+            uint8_t parsed_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+            uint32_t parsed_count = 0;
+            if (tpm_pin_config_parse_pcr7_digests(val, parsed_digests, &parsed_count)) {
+                memcpy(cfg->pcr7_digests, parsed_digests, sizeof(parsed_digests));
+                cfg->pcr7_digest_count = parsed_count;
+            }
         } else if (strcasecmp(key, "da_max_tries") == 0) {
             if (parse_u32_strict(val, &uval)) {
                 if (uval < 1) uval = 1;
@@ -260,6 +267,13 @@ bool tpm_pin_config_save(const char *path, const tpm_pin_config_t *cfg) {
     fprintf(f, "enable_keyring_unlock = %s\n\n", cfg->enable_keyring_unlock ? "true" : "false");
     fprintf(f, "[Security]\n");
     fprintf(f, "bind_pcr7 = %s\n", cfg->bind_pcr7 ? "true" : "false");
+    if (cfg->pcr7_digest_count > 0) {
+        char pcr7_buf[TPM_PIN_MAX_PCR7_DIGESTS * 66 + 4];
+        tpm_pin_config_format_pcr7_digests(cfg, pcr7_buf, sizeof(pcr7_buf));
+        if (pcr7_buf[0] != '\0') {
+            fprintf(f, "pcr7_digests = %s\n", pcr7_buf);
+        }
+    }
     fprintf(f, "da_max_tries = %u\n", da_max);
     fprintf(f, "da_recovery_time = %u\n", da_rec);
     fprintf(f, "da_lockout_recovery = %u\n\n", da_lock);
@@ -281,4 +295,75 @@ bool tpm_pin_config_save(const char *path, const tpm_pin_config_t *cfg) {
         return false;
     }
     return true;
+}
+
+bool tpm_pin_config_parse_pcr7_digests(const char *val,
+                                       uint8_t out_digests[][TPM_PIN_PCR7_DIGEST_LEN],
+                                       uint32_t *out_count) {
+    if (!out_digests || !out_count) return false;
+    *out_count = 0;
+    if (!val) return true;
+
+    char *copy = strdup(val);
+    if (!copy) return false;
+
+    uint8_t tmp[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    memset(tmp, 0, sizeof(tmp));
+    uint32_t count = 0;
+
+    char *saveptr = NULL;
+    char *tok = strtok_r(copy, ",", &saveptr);
+    while (tok != NULL) {
+        char *t = trim(tok);
+        if (*t != '\0') {
+            uint8_t d[TPM_PIN_PCR7_DIGEST_LEN];
+            if (!tpm_pin_parse_hex32(t, d)) {
+                free(copy);
+                return false;
+            }
+            bool dup = false;
+            for (uint32_t i = 0; i < count; i++) {
+                if (memcmp(tmp[i], d, TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                if (count >= TPM_PIN_MAX_PCR7_DIGESTS) {
+                    free(copy);
+                    return false;
+                }
+                memcpy(tmp[count], d, TPM_PIN_PCR7_DIGEST_LEN);
+                count++;
+            }
+        }
+        tok = strtok_r(NULL, ",", &saveptr);
+    }
+
+    free(copy);
+    if (count > 0) {
+        memcpy(out_digests, tmp, count * TPM_PIN_PCR7_DIGEST_LEN);
+    }
+    *out_count = count;
+    return true;
+}
+
+void tpm_pin_config_format_pcr7_digests(const tpm_pin_config_t *cfg, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!cfg || cfg->pcr7_digest_count == 0) return;
+
+    uint32_t count = cfg->pcr7_digest_count;
+    if (count > TPM_PIN_MAX_PCR7_DIGESTS) count = TPM_PIN_MAX_PCR7_DIGESTS;
+
+    size_t pos = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        char hex[65];
+        tpm_pin_format_hex32(cfg->pcr7_digests[i], hex);
+        int written = snprintf(out + pos, out_sz - pos, "%s%s", (i > 0) ? "," : "", hex);
+        if (written < 0 || (size_t)written >= out_sz - pos) {
+            break;
+        }
+        pos += (size_t)written;
+    }
 }

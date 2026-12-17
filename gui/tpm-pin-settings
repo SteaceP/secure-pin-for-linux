@@ -448,9 +448,15 @@ HELP_TEXTS = {
         _("Bind to Secure Boot (PCR 7)"),
         _("Ties TPM unsealing to UEFI Secure Boot Platform Configuration Register 7 (SHA-256).\n\n"
           "• Recommended: enabled on UEFI Secure Boot systems.\n"
-          "• If firmware keys, bootloader shim, or Secure Boot state change, PIN unsealing refuses cleanly and falls back to password login until you re-seal with Change PIN.\n"
-          "• Note: changing this switch updates config.conf; run Change PIN to re-seal existing blobs."),
+          "• Supports up to 8 authorized boot profiles via TPM2_PolicyOR (e.g. dual-booting Limine and systemd-boot).\n"
+          "• If firmware keys, bootloader, or Secure Boot state change unexpectedly, PIN unsealing refuses cleanly and falls back to password login until you authorize the boot profile or re-seal."),
         "Dictionary-Attack-and-PCR7#uefi-secure-boot-and-pcr-7",
+    ),
+    "row_pcr7_boots": (
+        _("Authorized Boot Profiles (PCR 7)"),
+        _("Authorizes multiple UEFI boot paths (such as Limine + CachyOS EAC systemd-boot) using TPM2_PolicyOR so PCR 7 binding works across up to 8 boot entries.\n\n"
+          "• Clicking Authorize This Boot runs 'tpm-pin-ctl pcr7 add' to record the current boot's PCR 7 digest alongside existing sealed boot(s), then prompts to re-seal your PIN."),
+        "Dictionary-Attack-and-PCR7#multi-boot-pcr-7-profiles",
     ),
     "row_da": (
         _("Dictionary Attack Lockout"),
@@ -587,8 +593,8 @@ DIAG_HELP_TEXTS = {
     ),
     "secure_boot_pcr7": (
         _("UEFI Secure Boot & PCR 7"),
-        _("Reads UEFI SecureBoot efivar state and verifies live SHA-256 PCR 7 measurements via /sys/class/tpm/tpm0/pcr-sha256/7.\n\n"
-          "• An all-zero PCR 7 with bind_pcr7=true indicates broken boot measurement."),
+        _("Reads UEFI SecureBoot efivar state, checks live SHA-256 PCR 7 measurements, and verifies that the active boot's PCR 7 digest matches your sealed TPM policy (including multi-boot PolicyOR profiles).\n\n"
+          "• A mismatch means the current bootloader/kernel chain produced a different PCR 7 than the sealed blob."),
         "Healthcheck-and-Diagnostics#secure_boot_pcr7",
     ),
     "tpm_hierarchy_auth": (
@@ -894,6 +900,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 "secure_boot_state": -1,
                 "pcr7_checked": False,
                 "pcr7_populated": False,
+                "pcr7_match_checked": False,
+                "pcr7_matches": False,
+                "pcr7_sealed_count": 0,
+                "pcr7_config_count": 0,
+                "pcr7_current": "",
                 "pam_enabled": False,
                 "distro": "Linux",
                 "digits_only": True,
@@ -1181,6 +1192,17 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         attach_row_info(self.sw_pcr, "sw_pcr")
         grp_tpm.add(self.sw_pcr)
 
+        self.row_pcr7_boots = Adw.ActionRow()
+        self.row_pcr7_boots.set_use_markup(False)
+        self.row_pcr7_boots.set_title(_("Authorized Boot Profiles (PCR 7)"))
+        self.row_pcr7_boots.set_subtitle(_("Checking active boot PCR 7 status..."))
+        self.btn_authorize_pcr7 = Gtk.Button(label=_("Authorize This Boot"))
+        self.btn_authorize_pcr7.set_valign(Gtk.Align.CENTER)
+        self.btn_authorize_pcr7.connect("clicked", self.on_authorize_pcr7_clicked)
+        self.row_pcr7_boots.add_suffix(self.btn_authorize_pcr7)
+        attach_row_info(self.row_pcr7_boots, "row_pcr7_boots")
+        grp_tpm.add(self.row_pcr7_boots)
+
         self.row_da = Adw.ActionRow()
         self.row_da.set_use_markup(False)
         self.row_da.set_title(_("Dictionary Attack Lockout"))
@@ -1296,6 +1318,12 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         locked_out = self.state.get("is_locked_out", False)
         pcr7_bound = self.state.get("pcr7_bound", False)
         bind_pcr7 = self.state.get("bind_pcr7", False)
+        pcr7_mismatch = (
+            enrolled
+            and pcr7_bound
+            and self.state.get("pcr7_match_checked", False)
+            and not self.state.get("pcr7_matches", False)
+        )
         keyring_saved = self.state.get("keyring_pwd_saved", False)
         keyring_stale = self.state.get("keyring_pwd_stale", False)
         enable_keyring = self.state.get("enable_keyring_unlock", True)
@@ -1309,6 +1337,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self.banner.set_title(_("TPM Dictionary Attack lockout is active. Reset the lockout counter to re-enable PIN sign-in."))
             self.banner.set_button_label(_("Reset Lockout"))
             self._banner_action = "reset_da"
+            self.banner.set_revealed(True)
+        elif pcr7_mismatch:
+            self.banner.set_title(_("Current boot's Secure Boot PCR 7 does not match your sealed PIN policy. Authorize this boot profile and re-enroll your PIN."))
+            self.banner.set_button_label(_("Authorize Boot"))
+            self._banner_action = "authorize_pcr7"
             self.banner.set_revealed(True)
         elif enrolled and keyring_stale:
             self.banner.set_title(_("Your login password changed since enrollment. Sync your keyring password to restore auto-unlock."))
@@ -1342,6 +1375,8 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         action = self._banner_action
         if action == "reset_da":
             self.on_reset_da_clicked(self.btn_reset_da)
+        elif action == "authorize_pcr7":
+            self.on_authorize_pcr7_clicked(self.btn_authorize_pcr7)
         elif action == "sync_keyring":
             SyncKeyringDialog(self).present()
         elif action == "enable_pam":
@@ -1419,7 +1454,12 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             if enrolled:
                 details = [_("PIN configured and hardware-bound")]
                 if self.state.get("pcr7_bound", False):
-                    details.append(_("PCR 7 Bound"))
+                    if self.state.get("pcr7_match_checked", False) and not self.state.get("pcr7_matches", False):
+                        details.append(_("PCR 7 Mismatch"))
+                    elif int(self.state.get("pcr7_sealed_count", 0)) > 1:
+                        details.append(_("PCR 7 Bound (%d boots)") % int(self.state.get("pcr7_sealed_count", 1)))
+                    else:
+                        details.append(_("PCR 7 Bound"))
                 if self.state.get("keyring_pwd_saved", False):
                     if self.state.get("keyring_pwd_stale", False):
                         details.append(_("Keyring Out of Sync"))
@@ -1487,6 +1527,26 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self.sw_pcr.set_subtitle(_("UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes"))
             else:
                 self.sw_pcr.set_subtitle(_("Disables PIN if firmware, bootloader, or Secure Boot state is tampered with"))
+
+            pcr7_cur = self.state.get("pcr7_current", "")
+            pcr7_prefix = pcr7_cur[:12] + "…" if pcr7_cur else _("unavailable")
+            pcr7_sealed_n = int(self.state.get("pcr7_sealed_count", 0))
+            pcr7_cfg_n = int(self.state.get("pcr7_config_count", 0))
+            if not host_ok or not tpm_ok:
+                self.row_pcr7_boots.set_subtitle(_("TPM 2.0 device unavailable"))
+                self.btn_authorize_pcr7.set_sensitive(False)
+            elif enrolled and self.state.get("pcr7_bound", False) and self.state.get("pcr7_match_checked", False) and not self.state.get("pcr7_matches", False):
+                self.row_pcr7_boots.set_subtitle(
+                    _("MISMATCH: Current PCR 7 (%s) is not in %d sealed profile(s) — authorize this boot & re-enroll")
+                    % (pcr7_prefix, pcr7_sealed_n or 1)
+                )
+                self.btn_authorize_pcr7.set_sensitive(True)
+            else:
+                self.row_pcr7_boots.set_subtitle(
+                    _("Current: %s • Sealed: %d boot(s) • Configured: %d/8")
+                    % (pcr7_prefix, pcr7_sealed_n, pcr7_cfg_n)
+                )
+                self.btn_authorize_pcr7.set_sensitive(bool(pcr7_cur))
 
             da_rec = int(self.state.get("da_recovery_time", 600))
             da_lock = int(self.state.get("da_lockout_recovery", 86400))
@@ -1676,6 +1736,21 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             switch.set_active(not active)
             self._updating_ui = False
             self._show_alert(_("COSMIC Panel Update Failed"), str(exc))
+
+    def on_authorize_pcr7_clicked(self, btn):
+        btn.set_sensitive(False)
+
+        def on_done(ok, msg):
+            btn.set_sensitive(True)
+            if ok:
+                self.refresh_ui_async()
+                self.add_toast(Adw.Toast.new(_("Current boot PCR 7 added. Re-enroll your PIN to seal the updated boot list.")))
+                EnrollPinDialog(self).present()
+            else:
+                self._show_alert(_("PCR 7 Profile Update Failed"), msg or _("Failed to run tpm-pin-ctl pcr7 add."))
+            return GLib.SOURCE_REMOVE
+
+        self.run_ctl_async(["pcr7", "add"], on_done, need_root=True)
 
     def on_reset_da_clicked(self, btn):
         def execute_reset(lockout_auth=None):
@@ -1955,6 +2030,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                         btn_fix = Gtk.Button(label=_("Sync Keyring"))
                         btn_fix.set_valign(Gtk.Align.CENTER)
                         btn_fix.connect("clicked", lambda *_: SyncKeyringDialog(self).present())
+                        row.add_suffix(btn_fix)
+                    elif check_id == "secure_boot_pcr7" and status == "fail":
+                        btn_fix = Gtk.Button(label=_("Authorize Boot"))
+                        btn_fix.set_valign(Gtk.Align.CENTER)
+                        btn_fix.connect("clicked", self.on_authorize_pcr7_clicked)
                         row.add_suffix(btn_fix)
 
                 attach_row_info(row, check_id, help_map=DIAG_HELP_TEXTS)

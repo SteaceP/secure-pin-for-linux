@@ -98,6 +98,15 @@ with
 .B disable
 masks package-provided overrides cleanly. Enabling and disabling require root.
 .TP
+.B pcr7 <list|status|add [\-\-digest \fI64-hex\fP]|remove \fIindex|hex\fP|clear> [\-\-json] [\-\-user \fIusername\fP]
+Inspect or manage multi-boot SHA-256 PCR 7 profiles (up to 8 digests sealed via
+\fBTPM2_PolicyOR\fP). \fBlist\fP/\fBstatus\fP displays the current boot PCR 7
+digest, whether it matches the user's sealed policy, and configured boot
+profiles. \fBadd\fP (requires root) appends the current boot's PCR 7 (or
+\fB\-\-digest\fP) while retaining existing sealed boot digest(s). \fBremove\fP
+and \fBclear\fP (requires root) remove configured profiles; re-seal with
+\fBenroll\fP or \fBchange-pin\fP to apply changes to the TPM blob.
+.TP
 .B da-reset [\-\-lockout\-auth\-stdin]
 Clear the hardware TPM 2.0 Dictionary Attack lockout counter
 (\fBTss2/Esys_DictionaryAttackLockReset\fP) and reset the per-user software
@@ -224,8 +233,13 @@ PIN login (default: \fBtrue\fP).
 .B bind_pcr7
 Boolean. Include UEFI Secure Boot Platform Configuration Register 7
 (SHA-256) in the TPM unseal policy. If firmware certificates, Secure Boot
-state, or shim keys change, PIN unsealing fails cleanly and falls back to
-password login (default: \fBfalse\fP).
+state, or bootloader chains change, PIN unsealing fails cleanly and falls back
+to password login (default: \fBfalse\fP).
+.TP
+.B pcr7_digests
+Comma-separated list of up to 8 SHA-256 PCR 7 digests (64 hexadecimal
+characters each) authorized for multi-boot \fBTPM2_PolicyOR\fP sealing when
+\fBbind_pcr7\fP is enabled (default: empty).
 .TP
 .B da_max_tries\fR, \fBda_recovery_time\fR, \fBda_lockout_recovery
 Integers controlling both the hardware TPM DA counters and the per-user

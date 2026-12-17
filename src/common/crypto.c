@@ -155,3 +155,48 @@ bool tpm_pin_decrypt(const uint8_t *key, const uint8_t *iv,
                      const uint8_t *tag, uint8_t *plaintext) {
     return tpm_pin_decrypt_aad(key, iv, NULL, 0, ciphertext, ct_len, tag, plaintext);
 }
+
+bool tpm_pin_sha256(const uint8_t *data, size_t len, uint8_t out[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!out || (!data && len > 0)) return false;
+    unsigned int md_len = 0;
+    if (EVP_Digest(data, len, out, &md_len, EVP_sha256(), NULL) != 1 ||
+        md_len != TPM_PIN_PCR7_DIGEST_LEN) {
+        return false;
+    }
+    return true;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+bool tpm_pin_parse_hex32(const char *hex, uint8_t out[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!hex || !out) return false;
+    if (strlen(hex) != TPM_PIN_PCR7_DIGEST_LEN * 2) return false;
+    uint8_t tmp[TPM_PIN_PCR7_DIGEST_LEN];
+    for (size_t i = 0; i < TPM_PIN_PCR7_DIGEST_LEN; i++) {
+        int hi = hex_nibble(hex[i * 2]);
+        int lo = hex_nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        tmp[i] = (uint8_t)((hi << 4) | lo);
+    }
+    memcpy(out, tmp, TPM_PIN_PCR7_DIGEST_LEN);
+    return true;
+}
+
+void tpm_pin_format_hex32(const uint8_t in[TPM_PIN_PCR7_DIGEST_LEN], char out[65]) {
+    static const char hex_chars[] = "0123456789ABCDEF";
+    if (!out) return;
+    if (!in) {
+        out[0] = '\0';
+        return;
+    }
+    for (size_t i = 0; i < TPM_PIN_PCR7_DIGEST_LEN; i++) {
+        out[i * 2]     = hex_chars[(in[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hex_chars[in[i] & 0x0F];
+    }
+    out[64] = '\0';
+}

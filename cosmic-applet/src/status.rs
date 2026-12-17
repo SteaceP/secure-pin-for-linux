@@ -33,6 +33,11 @@ pub struct CtlStatus {
     pub secure_boot_state: i32,
     pub pcr7_checked: bool,
     pub pcr7_populated: bool,
+    pub pcr7_match_checked: bool,
+    pub pcr7_matches: bool,
+    pub pcr7_sealed_count: u32,
+    pub pcr7_config_count: u32,
+    pub pcr7_current: String,
     pub enable_login: bool,
     pub enable_lockscreen: bool,
     pub enable_sudo: bool,
@@ -77,6 +82,7 @@ pub struct AppletSnapshot {
     pub scopes_summary: String,
     pub is_enrolled: bool,
     pub keyring_stale: bool,
+    pub pcr7_mismatch: bool,
     pub issues: Vec<DoctorCheck>,
 }
 
@@ -91,6 +97,7 @@ impl Default for AppletSnapshot {
             scopes_summary: String::new(),
             is_enrolled: false,
             keyring_stale: false,
+            pcr7_mismatch: false,
             issues: Vec::new(),
         }
     }
@@ -144,9 +151,13 @@ pub fn build_snapshot(status: &CtlStatus, doctor: &DoctorReport) -> AppletSnapsh
         .collect();
     issues.sort_by_key(|c| if c.status == "fail" { 0 } else { 1 });
 
+    let pcr7_mismatch =
+        status.is_enrolled && status.pcr7_bound && status.pcr7_match_checked && !status.pcr7_matches;
+
     let mut level = HealthLevel::Healthy;
     if !status.tpm_present
         || status.is_locked_out
+        || pcr7_mismatch
         || doctor.fail > 0
         || (status.is_enrolled && !status.pam_enabled)
     {
@@ -171,6 +182,8 @@ pub fn build_snapshot(status: &CtlStatus, doctor: &DoctorReport) -> AppletSnapsh
         format!("PIN Locked Out ({}/{})", status.failed_tries, status.max_tries)
     } else if !status.is_enrolled {
         format!("PIN Not Enrolled ({})", status.user)
+    } else if pcr7_mismatch {
+        "Secure Boot PCR 7 Mismatch".to_string()
     } else if !status.pam_enabled {
         "PAM Integration Disabled".to_string()
     } else if status.keyring_pwd_stale {
@@ -181,7 +194,11 @@ pub fn build_snapshot(status: &CtlStatus, doctor: &DoctorReport) -> AppletSnapsh
 
     let mut sub_parts = Vec::new();
     if status.is_enrolled {
-        sub_parts.push(if status.pcr7_bound {
+        sub_parts.push(if pcr7_mismatch {
+            "PCR 7 Mismatch".to_string()
+        } else if status.pcr7_bound && status.pcr7_sealed_count > 1 {
+            format!("PCR 7 Bound ({} boots)", status.pcr7_sealed_count)
+        } else if status.pcr7_bound {
             "PCR 7 Bound".to_string()
         } else {
             "PCR 7 Off".to_string()
@@ -253,6 +270,7 @@ pub fn build_snapshot(status: &CtlStatus, doctor: &DoctorReport) -> AppletSnapsh
         scopes_summary,
         is_enrolled: status.is_enrolled,
         keyring_stale: status.keyring_pwd_stale,
+        pcr7_mismatch,
         issues,
     }
 }
@@ -268,6 +286,7 @@ pub async fn fetch_snapshot() -> AppletSnapshot {
             scopes_summary: String::new(),
             is_enrolled: false,
             keyring_stale: false,
+            pcr7_mismatch: false,
             issues: Vec::new(),
         };
     };
@@ -289,6 +308,7 @@ pub async fn fetch_snapshot() -> AppletSnapshot {
                 scopes_summary: String::new(),
                 is_enrolled: false,
                 keyring_stale: false,
+                pcr7_mismatch: false,
                 issues: Vec::new(),
             };
         }
@@ -391,5 +411,50 @@ mod tests {
         assert_eq!(snap.icon_name, "dialog-error-symbolic");
         assert_eq!(snap.issues.len(), 2);
         assert_eq!(snap.issues[0].status, "fail");
+    }
+
+    #[test]
+    fn snapshot_error_on_pcr7_mismatch_and_multiboot_label() {
+        let mismatch_st = CtlStatus {
+            tpm_present: true,
+            user: "steace".into(),
+            is_enrolled: true,
+            pcr7_bound: true,
+            bind_pcr7: true,
+            pcr7_match_checked: true,
+            pcr7_matches: false,
+            pcr7_sealed_count: 2,
+            pam_enabled: true,
+            ..Default::default()
+        };
+        let doc = DoctorReport {
+            ok: false,
+            pass: 13,
+            warn: 0,
+            fail: 1,
+            checks: vec![],
+        };
+        let snap = build_snapshot(&mismatch_st, &doc);
+        assert_eq!(snap.level, HealthLevel::Error);
+        assert_eq!(snap.icon_name, "dialog-error-symbolic");
+        assert_eq!(snap.headline, "Secure Boot PCR 7 Mismatch");
+        assert!(snap.subheadline.contains("PCR 7 Mismatch"));
+        assert!(snap.pcr7_mismatch);
+
+        let multi_ok_st = CtlStatus {
+            pcr7_matches: true,
+            ..mismatch_st
+        };
+        let ok_doc = DoctorReport {
+            ok: true,
+            pass: 14,
+            warn: 0,
+            fail: 0,
+            checks: vec![],
+        };
+        let snap_ok = build_snapshot(&multi_ok_st, &ok_doc);
+        assert_eq!(snap_ok.level, HealthLevel::Healthy);
+        assert!(!snap_ok.pcr7_mismatch);
+        assert!(snap_ok.subheadline.contains("PCR 7 Bound (2 boots)"));
     }
 }

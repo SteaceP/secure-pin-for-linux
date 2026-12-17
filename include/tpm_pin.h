@@ -34,10 +34,14 @@ extern "C" {
 #define TPM_PIN_MAX_PIN_LEN         64
 #define TPM_PIN_MAX_PASSWORD_LEN    256
 #define TPM_PIN_VERIFY_TOKEN_MAGIC  "TPM_PIN_V1_OK"
+#define TPM_PIN_PCR7_DIGEST_LEN     32
+#define TPM_PIN_MAX_PCR7_DIGESTS    8
 
 #define FLAG_PCR7_BOUND             (1 << 0)
 #define FLAG_KEYRING_PWD_STORED     (1 << 1)
 #define FLAG_KEYRING_PWD_STALE      (1 << 2)
+#define FLAG_PCR7_MULTI             (1 << 3)
+#define META_PERSISTENT_FLAGS_MASK  (FLAG_PCR7_BOUND | FLAG_KEYRING_PWD_STORED | FLAG_KEYRING_PWD_STALE | FLAG_PCR7_MULTI)
 #define META_FAIL_COUNT_SHIFT       16
 #define META_FAIL_COUNT_MASK        0xFFFF0000U
 
@@ -52,6 +56,8 @@ typedef struct {
     bool     enable_polkit;
     bool     enable_keyring_unlock;
     bool     bind_pcr7;
+    uint8_t  pcr7_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    uint32_t pcr7_digest_count;
     uint32_t da_max_tries;
     uint32_t da_recovery_time;
     uint32_t da_lockout_recovery;
@@ -77,6 +83,10 @@ typedef struct {
     int      secure_boot_state; /* -1 = unknown/non-UEFI, 0 = disabled, 1 = enabled */
     bool     pcr7_checked;
     bool     pcr7_populated;
+    bool     pcr7_match_checked;
+    bool     pcr7_matches;
+    uint32_t pcr7_sealed_count;
+    char     pcr7_current_hex[65];
 } tpm_pin_status_t;
 
 typedef struct __attribute__((packed)) {
@@ -103,6 +113,9 @@ typedef struct {
     bool     tpm_load_ok;
     bool     srk_persistent;
     uint32_t tpm_load_rc;
+    bool     pcr7_policy_checked;
+    bool     pcr7_policy_matches;
+    uint32_t pcr7_sealed_count;
     char     detail[256];
 } tpm_pin_blob_audit_t;
 
@@ -152,11 +165,18 @@ bool tpm_pin_decrypt_aad(const uint8_t *key, const uint8_t *iv,
                          const uint8_t *aad, size_t aad_len,
                          const uint8_t *ciphertext, size_t ct_len,
                          const uint8_t *tag, uint8_t *plaintext);
+bool tpm_pin_sha256(const uint8_t *data, size_t len, uint8_t out[TPM_PIN_PCR7_DIGEST_LEN]);
+bool tpm_pin_parse_hex32(const char *hex, uint8_t out[TPM_PIN_PCR7_DIGEST_LEN]);
+void tpm_pin_format_hex32(const uint8_t in[TPM_PIN_PCR7_DIGEST_LEN], char out[65]);
 
 /* Config Functions */
 void tpm_pin_config_defaults(tpm_pin_config_t *cfg);
 bool tpm_pin_config_load(const char *path, tpm_pin_config_t *cfg);
 bool tpm_pin_config_save(const char *path, const tpm_pin_config_t *cfg);
+bool tpm_pin_config_parse_pcr7_digests(const char *val,
+                                       uint8_t out_digests[][TPM_PIN_PCR7_DIGEST_LEN],
+                                       uint32_t *out_count);
+void tpm_pin_config_format_pcr7_digests(const tpm_pin_config_t *cfg, char *out, size_t out_sz);
 
 /* TPM 2.0 Engine Functions */
 TSS2_RC tpm_engine_init(const char *tcti_conf, ESYS_CONTEXT **esys_ctx);
@@ -171,6 +191,14 @@ bool    tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated);
 bool    tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_populated,
                                                char *hex_prefix_out, size_t prefix_sz);
 bool    tpm_engine_is_pcr7_populated_sysfs(bool *out_populated, char *hex_prefix_out, size_t prefix_sz);
+bool    tpm_engine_read_pcr7(ESYS_CONTEXT *ctx, uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]);
+bool    tpm_engine_read_pcr7_from_file(const char *sysfs_path, uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]);
+bool    tpm_engine_read_pcr7_sysfs(uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]);
+bool    tpm_engine_compute_pcr7_branch_digest(const uint8_t pcr7[TPM_PIN_PCR7_DIGEST_LEN],
+                                              uint8_t out_branch[TPM_PIN_PCR7_DIGEST_LEN]);
+bool    tpm_engine_compute_pcr7_auth_policy(const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                            size_t count,
+                                            uint8_t out_policy[TPM_PIN_PCR7_DIGEST_LEN]);
 TSS2_RC tpm_engine_probe_persistent_srk(ESYS_CONTEXT *ctx, bool *out_present, bool *out_valid);
 TSS2_RC tpm_engine_probe_load_blob(ESYS_CONTEXT *ctx,
                                    const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
@@ -180,11 +208,24 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
                            bool bind_pcr7,
                            const uint8_t *master_key, size_t key_len,
                            TPM2B_PRIVATE *out_priv, TPM2B_PUBLIC *out_pub);
+TSS2_RC tpm_engine_seal_key_pcr7_list(ESYS_CONTEXT *ctx,
+                                     const uint8_t *auth, size_t auth_len,
+                                     const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                     size_t pcr7_count,
+                                     const uint8_t *master_key, size_t key_len,
+                                     TPM2B_PRIVATE *out_priv, TPM2B_PUBLIC *out_pub);
 TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
                              const uint8_t *auth, size_t auth_len,
                              bool bind_pcr7,
                              const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
                              uint8_t *out_key, size_t *out_key_len);
+TSS2_RC tpm_engine_unseal_key_pcr7_list(ESYS_CONTEXT *ctx,
+                                       const uint8_t *auth, size_t auth_len,
+                                       bool bind_pcr7,
+                                       const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                       size_t pcr7_count,
+                                       const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
+                                       uint8_t *out_key, size_t *out_key_len);
 TSS2_RC tpm_engine_configure_da(ESYS_CONTEXT *ctx,
                                uint32_t max_tries, uint32_t recovery_time, uint32_t lockout_recovery);
 TSS2_RC tpm_engine_reset_da_lockout(ESYS_CONTEXT *ctx);
@@ -203,6 +244,9 @@ bool tpm_pin_remove_user(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_user_is_enrolled(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_get_user_enrollment_flags(uid_t uid, const tpm_pin_config_t *cfg,
                                        bool *pcr7_bound, bool *keyring_pwd_saved);
+size_t tpm_pin_get_user_pcr7_digests(uid_t uid, const tpm_pin_config_t *cfg,
+                                     uint8_t out_digests[][TPM_PIN_PCR7_DIGEST_LEN],
+                                     size_t max_digests);
 bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg);
 bool tpm_pin_is_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg);
 size_t tpm_pin_list_enrolled_users(const tpm_pin_config_t *cfg, uid_t *uids_out, size_t max_uids);

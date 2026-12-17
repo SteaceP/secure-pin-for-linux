@@ -5,8 +5,8 @@ _tpm_pin_ctl_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local cmds="status enroll change-pin sync-keyring verify remove list doctor pam da-reset da-config config version help"
-    local config_keys="digits_only min_length max_length disallow_simple_pins enable_login enable_lockscreen enable_sudo enable_polkit enable_keyring_unlock bind_pcr7 da_max_tries da_recovery_time da_lockout_recovery tcti_name data_dir"
+    local cmds="status enroll change-pin sync-keyring verify remove list doctor pam pcr7 da-reset da-config config version help"
+    local config_keys="digits_only min_length max_length disallow_simple_pins enable_login enable_lockscreen enable_sudo enable_polkit enable_keyring_unlock bind_pcr7 pcr7_digests da_max_tries da_recovery_time da_lockout_recovery tcti_name data_dir"
     local bool_keys="digits_only disallow_simple_pins enable_login enable_lockscreen enable_sudo enable_polkit enable_keyring_unlock bind_pcr7"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
@@ -50,6 +50,14 @@ _tpm_pin_ctl_completions() {
                 COMPREPLY=( $(compgen -W "enable disable status" -- "$cur") )
             elif [[ "${COMP_WORDS[2]}" == "disable" ]]; then
                 COMPREPLY=( $(compgen -W "--uninstall" -- "$cur") )
+            fi
+            return 0
+            ;;
+        pcr7)
+            if [[ $COMP_CWORD -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "list status add remove clear" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--json --user --digest" -- "$cur") )
             fi
             return 0
             ;;

@@ -420,12 +420,111 @@ static void release_primary_storage_key(ESYS_CONTEXT *ctx, ESYS_TR *primaryHandl
     *primaryHandle = ESYS_TR_NONE;
 }
 
-TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
-                           const uint8_t *auth, size_t auth_len,
-                           bool bind_pcr7,
-                           const uint8_t *master_key, size_t key_len,
-                           TPM2B_PRIVATE *out_priv, TPM2B_PUBLIC *out_pub) {
+bool tpm_engine_compute_pcr7_branch_digest(const uint8_t pcr7[TPM_PIN_PCR7_DIGEST_LEN],
+                                           uint8_t out_branch[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!pcr7 || !out_branch) return false;
+
+    uint8_t pcr_hash[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_pin_sha256(pcr7, TPM_PIN_PCR7_DIGEST_LEN, pcr_hash)) {
+        return false;
+    }
+
+    /* TPM2_PolicyPCR extends policyDigest = SHA256(0^32 || CC_PolicyPCR || TPML_PCR_SELECTION || pcr_hash) */
+    uint8_t buf[32 + 4 + 10 + 32];
+    memset(buf, 0, sizeof(buf));
+    /* TPM2_CC_PolicyPCR = 0x0000017F */
+    buf[32] = 0x00;
+    buf[33] = 0x00;
+    buf[34] = 0x01;
+    buf[35] = 0x7F;
+    /* Marshaled TPML_PCR_SELECTION for count=1, SHA256 (0x000B), sizeofSelect=3, PCR 7 (0x80, 0x00, 0x00) */
+    static const uint8_t sel_bytes[10] = {
+        0x00, 0x00, 0x00, 0x01,
+        0x00, 0x0B,
+        0x03,
+        0x80, 0x00, 0x00
+    };
+    memcpy(buf + 36, sel_bytes, sizeof(sel_bytes));
+    memcpy(buf + 46, pcr_hash, TPM_PIN_PCR7_DIGEST_LEN);
+
+    bool ok = tpm_pin_sha256(buf, sizeof(buf), out_branch);
+    tpm_pin_zero(pcr_hash, sizeof(pcr_hash));
+    tpm_pin_zero(buf, sizeof(buf));
+    return ok;
+}
+
+bool tpm_engine_compute_pcr7_auth_policy(const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                         size_t count,
+                                         uint8_t out_policy[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!pcr7_digests || !out_policy || count == 0 || count > TPM_PIN_MAX_PCR7_DIGESTS) {
+        return false;
+    }
+
+    uint8_t branches[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    for (size_t i = 0; i < count; i++) {
+        if (!tpm_engine_compute_pcr7_branch_digest(pcr7_digests[i], branches[i])) {
+            return false;
+        }
+    }
+
+    uint8_t prev[TPM_PIN_PCR7_DIGEST_LEN];
+    if (count == 1) {
+        memcpy(prev, branches[0], TPM_PIN_PCR7_DIGEST_LEN);
+    } else {
+        /* TPM2_PolicyOR sets policyDigest = SHA256(0^32 || CC_PolicyOR || digest[0] || ... || digest[count-1]) */
+        uint8_t or_buf[32 + 4 + TPM_PIN_MAX_PCR7_DIGESTS * TPM_PIN_PCR7_DIGEST_LEN];
+        memset(or_buf, 0, sizeof(or_buf));
+        /* TPM2_CC_PolicyOR = 0x00000171 */
+        or_buf[32] = 0x00;
+        or_buf[33] = 0x00;
+        or_buf[34] = 0x01;
+        or_buf[35] = 0x71;
+        for (size_t i = 0; i < count; i++) {
+            memcpy(or_buf + 36 + i * TPM_PIN_PCR7_DIGEST_LEN, branches[i], TPM_PIN_PCR7_DIGEST_LEN);
+        }
+        size_t or_len = 36 + count * TPM_PIN_PCR7_DIGEST_LEN;
+        if (!tpm_pin_sha256(or_buf, or_len, prev)) {
+            return false;
+        }
+    }
+
+    /* TPM2_PolicyAuthValue sets policyDigest = SHA256(prev || CC_PolicyAuthValue) */
+    uint8_t auth_buf[32 + 4];
+    memcpy(auth_buf, prev, 32);
+    /* TPM2_CC_PolicyAuthValue = 0x0000016B */
+    auth_buf[32] = 0x00;
+    auth_buf[33] = 0x00;
+    auth_buf[34] = 0x01;
+    auth_buf[35] = 0x6B;
+    return tpm_pin_sha256(auth_buf, sizeof(auth_buf), out_policy);
+}
+
+static bool fill_pcr7_branch_list(const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                  size_t pcr7_count,
+                                  TPML_DIGEST *out_list) {
+    if (!pcr7_digests || !out_list || pcr7_count < 2 || pcr7_count > TPM_PIN_MAX_PCR7_DIGESTS) {
+        return false;
+    }
+    memset(out_list, 0, sizeof(*out_list));
+    out_list->count = (UINT32)pcr7_count;
+    for (size_t i = 0; i < pcr7_count; i++) {
+        out_list->digests[i].size = TPM_PIN_PCR7_DIGEST_LEN;
+        if (!tpm_engine_compute_pcr7_branch_digest(pcr7_digests[i], out_list->digests[i].buffer)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+TSS2_RC tpm_engine_seal_key_pcr7_list(ESYS_CONTEXT *ctx,
+                                      const uint8_t *auth, size_t auth_len,
+                                      const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                      size_t pcr7_count,
+                                      const uint8_t *master_key, size_t key_len,
+                                      TPM2B_PRIVATE *out_priv, TPM2B_PUBLIC *out_pub) {
     if (!ctx || !auth || !master_key || !out_priv || !out_pub) return TSS2_ESYS_RC_BAD_REFERENCE;
+    if (pcr7_count > TPM_PIN_MAX_PCR7_DIGESTS) return TSS2_ESYS_RC_BAD_REFERENCE;
+    if (pcr7_count >= 2 && !pcr7_digests) return TSS2_ESYS_RC_BAD_REFERENCE;
 
     ESYS_TR primaryHandle = ESYS_TR_NONE;
     bool is_persistent = false;
@@ -454,7 +553,7 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
         TPMA_OBJECT_FIXEDPARENT;
     inPublic.publicArea.parameters.keyedHashDetail.scheme.scheme = TPM2_ALG_NULL;
 
-    if (bind_pcr7) {
+    if (pcr7_count > 0) {
         ESYS_TR trialSession = ESYS_TR_NONE;
         TPMT_SYM_DEF sym_null;
         memset(&sym_null, 0, sizeof(sym_null));
@@ -472,9 +571,34 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
             return rc;
         }
 
-        TPML_PCR_SELECTION pcrSel;
-        fill_pcr7_selection(&pcrSel);
-        rc = Esys_PolicyPCR(ctx, trialSession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, NULL, &pcrSel);
+        if (pcr7_count == 1) {
+            TPML_PCR_SELECTION pcrSel;
+            fill_pcr7_selection(&pcrSel);
+            TPM2B_DIGEST pcrDigest;
+            TPM2B_DIGEST *pcrDigestPtr = NULL;
+            if (pcr7_digests != NULL) {
+                memset(&pcrDigest, 0, sizeof(pcrDigest));
+                pcrDigest.size = TPM_PIN_PCR7_DIGEST_LEN;
+                if (!tpm_pin_sha256(pcr7_digests[0], TPM_PIN_PCR7_DIGEST_LEN, pcrDigest.buffer)) {
+                    Esys_FlushContext(ctx, trialSession);
+                    tpm_pin_zero(&inSensitive, sizeof(inSensitive));
+                    release_primary_storage_key(ctx, &primaryHandle, is_persistent);
+                    return TSS2_ESYS_RC_BAD_REFERENCE;
+                }
+                pcrDigestPtr = &pcrDigest;
+            }
+            rc = Esys_PolicyPCR(ctx, trialSession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+                                pcrDigestPtr, &pcrSel);
+        } else {
+            TPML_DIGEST branchList;
+            if (!fill_pcr7_branch_list(pcr7_digests, pcr7_count, &branchList)) {
+                Esys_FlushContext(ctx, trialSession);
+                tpm_pin_zero(&inSensitive, sizeof(inSensitive));
+                release_primary_storage_key(ctx, &primaryHandle, is_persistent);
+                return TSS2_ESYS_RC_BAD_REFERENCE;
+            }
+            rc = Esys_PolicyOR(ctx, trialSession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &branchList);
+        }
         if (rc != TSS2_RC_SUCCESS) {
             Esys_FlushContext(ctx, trialSession);
             tpm_pin_zero(&inSensitive, sizeof(inSensitive));
@@ -584,12 +708,26 @@ TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
     return rc;
 }
 
-TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
-                             const uint8_t *auth, size_t auth_len,
-                             bool bind_pcr7,
-                             const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
-                             uint8_t *out_key, size_t *out_key_len) {
+TSS2_RC tpm_engine_seal_key(ESYS_CONTEXT *ctx,
+                           const uint8_t *auth, size_t auth_len,
+                           bool bind_pcr7,
+                           const uint8_t *master_key, size_t key_len,
+                           TPM2B_PRIVATE *out_priv, TPM2B_PUBLIC *out_pub) {
+    return tpm_engine_seal_key_pcr7_list(ctx, auth, auth_len,
+                                         NULL, bind_pcr7 ? 1 : 0,
+                                         master_key, key_len, out_priv, out_pub);
+}
+
+TSS2_RC tpm_engine_unseal_key_pcr7_list(ESYS_CONTEXT *ctx,
+                                       const uint8_t *auth, size_t auth_len,
+                                       bool bind_pcr7,
+                                       const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                       size_t pcr7_count,
+                                       const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
+                                       uint8_t *out_key, size_t *out_key_len) {
     if (!ctx || !auth || !in_priv || !in_pub || !out_key || !out_key_len) return TSS2_ESYS_RC_BAD_REFERENCE;
+    if (pcr7_count > TPM_PIN_MAX_PCR7_DIGESTS) return TSS2_ESYS_RC_BAD_REFERENCE;
+    if (bind_pcr7 && pcr7_count >= 2 && !pcr7_digests) return TSS2_ESYS_RC_BAD_REFERENCE;
 
     ESYS_TR primaryHandle = ESYS_TR_NONE;
     bool is_persistent = false;
@@ -688,6 +826,18 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
                 TPML_PCR_SELECTION pcrSel;
                 fill_pcr7_selection(&pcrSel);
                 rc = Esys_PolicyPCR(ctx, policySession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, NULL, &pcrSel);
+                if (rc == TSS2_RC_SUCCESS && pcr7_count >= 2 && pcr7_digests != NULL) {
+                    TPML_DIGEST branchList;
+                    if (!fill_pcr7_branch_list(pcr7_digests, pcr7_count, &branchList)) {
+                        rc = TSS2_ESYS_RC_BAD_REFERENCE;
+                    } else {
+                        rc = Esys_PolicyOR(ctx, policySession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &branchList);
+                        /* Normalize TPM2_RC_VALUE from PolicyOR mismatch to TPM2_RC_POLICY_FAIL */
+                        if (((rc & 0x80U) != 0U) && ((rc & 0xBFU) == (TPM2_RC_VALUE & 0xBFU))) {
+                            rc = TPM2_RC_POLICY_FAIL;
+                        }
+                    }
+                }
                 if (rc == TSS2_RC_SUCCESS) {
                     rc = Esys_PolicyAuthValue(ctx, policySession, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE);
                     if (rc == TSS2_RC_SUCCESS) {
@@ -779,6 +929,16 @@ TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
     Esys_FlushContext(ctx, itemHandle);
     release_primary_storage_key(ctx, &primaryHandle, is_persistent);
     return rc;
+}
+
+TSS2_RC tpm_engine_unseal_key(ESYS_CONTEXT *ctx,
+                             const uint8_t *auth, size_t auth_len,
+                             bool bind_pcr7,
+                             const TPM2B_PRIVATE *in_priv, const TPM2B_PUBLIC *in_pub,
+                             uint8_t *out_key, size_t *out_key_len) {
+    return tpm_engine_unseal_key_pcr7_list(ctx, auth, auth_len,
+                                           bind_pcr7, NULL, 0,
+                                           in_priv, in_pub, out_key, out_key_len);
 }
 
 TSS2_RC tpm_engine_configure_da(ESYS_CONTEXT *ctx,
@@ -944,9 +1104,8 @@ int tpm_engine_detect_secure_boot(void) {
     return tpm_engine_detect_secure_boot_from_file(EFI_SECURE_BOOT_VAR_PATH);
 }
 
-bool tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated) {
-    if (out_populated) *out_populated = false;
-    if (!ctx) return false;
+bool tpm_engine_read_pcr7(ESYS_CONTEXT *ctx, uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!ctx || !out_digest) return false;
 
     TPML_PCR_SELECTION pcrSel;
     fill_pcr7_selection(&pcrSel);
@@ -974,30 +1133,41 @@ bool tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated) {
     }
 
     bool ok = false;
-    bool nonzero = false;
-    if (rc == TSS2_RC_SUCCESS && pcrValues && pcrValues->count >= 1 && pcrValues->digests[0].size > 0) {
+    if (rc == TSS2_RC_SUCCESS && pcrValues && pcrValues->count >= 1 &&
+        pcrValues->digests[0].size == TPM_PIN_PCR7_DIGEST_LEN) {
+        memcpy(out_digest, pcrValues->digests[0].buffer, TPM_PIN_PCR7_DIGEST_LEN);
         ok = true;
-        for (UINT16 i = 0; i < pcrValues->digests[0].size; i++) {
-            if (pcrValues->digests[0].buffer[i] != 0) {
-                nonzero = true;
-                break;
-            }
-        }
     }
 
     if (pcrSelOut) Esys_Free(pcrSelOut);
     if (pcrValues) Esys_Free(pcrValues);
-    if (out_populated) *out_populated = nonzero;
     return ok;
+}
+
+bool tpm_engine_is_pcr7_populated(ESYS_CONTEXT *ctx, bool *out_populated) {
+    if (out_populated) *out_populated = false;
+    if (!ctx) return false;
+
+    uint8_t digest[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_engine_read_pcr7(ctx, digest)) {
+        return false;
+    }
+
+    bool nonzero = false;
+    for (size_t i = 0; i < sizeof(digest); i++) {
+        if (digest[i] != 0) {
+            nonzero = true;
+            break;
+        }
+    }
+    if (out_populated) *out_populated = nonzero;
+    return true;
 }
 
 #define SYSFS_PCR7_SHA256_PATH "/sys/class/tpm/tpm0/pcr-sha256/7"
 
-bool tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_populated,
-                                            char *hex_prefix_out, size_t prefix_sz) {
-    if (out_populated) *out_populated = false;
-    if (hex_prefix_out && prefix_sz > 0) hex_prefix_out[0] = '\0';
-    if (!sysfs_path || sysfs_path[0] == '\0') return false;
+bool tpm_engine_read_pcr7_from_file(const char *sysfs_path, uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]) {
+    if (!sysfs_path || sysfs_path[0] == '\0' || !out_digest) return false;
 
     int fd = open(sysfs_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return false;
@@ -1022,30 +1192,41 @@ bool tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_po
     close(fd);
     buf[total] = '\0';
 
-    /* Strip trailing whitespace */
     while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r' ||
                          buf[total - 1] == ' ' || buf[total - 1] == '\t')) {
         buf[--total] = '\0';
     }
 
-    if (total < 64) return false;
+    return tpm_pin_parse_hex32(buf, out_digest);
+}
+
+bool tpm_engine_read_pcr7_sysfs(uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN]) {
+    return tpm_engine_read_pcr7_from_file(SYSFS_PCR7_SHA256_PATH, out_digest);
+}
+
+bool tpm_engine_is_pcr7_populated_from_file(const char *sysfs_path, bool *out_populated,
+                                            char *hex_prefix_out, size_t prefix_sz) {
+    if (out_populated) *out_populated = false;
+    if (hex_prefix_out && prefix_sz > 0) hex_prefix_out[0] = '\0';
+
+    uint8_t digest[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_engine_read_pcr7_from_file(sysfs_path, digest)) {
+        return false;
+    }
 
     bool nonzero = false;
-    for (size_t i = 0; i < total; i++) {
-        unsigned char c = (unsigned char)buf[i];
-        bool is_hex = ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
-        if (!is_hex) return false;
-        if (c != '0') nonzero = true;
+    for (size_t i = 0; i < sizeof(digest); i++) {
+        if (digest[i] != 0) {
+            nonzero = true;
+            break;
+        }
     }
 
     if (hex_prefix_out && prefix_sz > 1) {
+        char full_hex[65];
+        tpm_pin_format_hex32(digest, full_hex);
         size_t copy_len = (prefix_sz - 1 < 12) ? (prefix_sz - 1) : 12;
-        if (copy_len > total) copy_len = total;
-        for (size_t i = 0; i < copy_len; i++) {
-            unsigned char c = (unsigned char)buf[i];
-            if (c >= 'a' && c <= 'f') c = (unsigned char)(c - 'a' + 'A');
-            hex_prefix_out[i] = (char)c;
-        }
+        memcpy(hex_prefix_out, full_hex, copy_len);
         hex_prefix_out[copy_len] = '\0';
     }
 

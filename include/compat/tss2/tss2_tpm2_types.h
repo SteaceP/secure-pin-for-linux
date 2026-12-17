@@ -135,6 +135,7 @@ typedef struct {
 #define TPM2_RC_TESTING                 (TPM2_RC_WARN + 0x00A)
 #define TPM2_RC_LOCKOUT                 (TPM2_RC_WARN + 0x021)
 #define TPM2_RC_RETRY                   (TPM2_RC_WARN + 0x022)
+#define TPM2_RC_VALUE                   0x084
 #define TPM2_RC_AUTH_FAIL               0x08E
 #define TPM2_RC_BAD_AUTH                0x0A2
 #define TPM2_RC_POLICY_FAIL             0x09D

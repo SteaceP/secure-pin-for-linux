@@ -430,6 +430,7 @@ static void print_usage(const char *prog) {
     printf("  %s list [--json]\n", prog);
     printf("  %s doctor [--json] [--strict] [--user <username>]\n", prog);
     printf("  %s pam <enable|disable [--uninstall]|status>\n", prog);
+    printf("  %s pcr7 <list|status|add [--digest <64-hex>]|remove <index|hex>|clear> [--json] [--user <username>]\n", prog);
     printf("  %s da-reset [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
     printf("  %s da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth <pass> | --lockout-auth-stdin]\n", prog);
     printf("  %s config list [--json]\n", prog);
@@ -476,6 +477,7 @@ int main(int argc, char **argv) {
     const char *arg_max_tries = NULL;
     const char *arg_recovery_sec = NULL;
     const char *arg_lockout_recovery = NULL;
+    const char *arg_digest = NULL;
 
     int exit_code = 1;
 
@@ -572,6 +574,12 @@ int main(int argc, char **argv) {
                 goto cleanup;
             }
             arg_lockout_recovery = argv[++i];
+        } else if (strcmp(argv[i], "--digest") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: --digest requires a 64-hex SHA-256 PCR 7 digest.\n");
+                goto cleanup;
+            }
+            arg_digest = argv[++i];
         }
     }
 
@@ -681,6 +689,13 @@ int main(int argc, char **argv) {
             printf("  \"secure_boot_state\": %d,\n", status.secure_boot_state);
             printf("  \"pcr7_checked\": %s,\n", status.pcr7_checked ? "true" : "false");
             printf("  \"pcr7_populated\": %s,\n", status.pcr7_populated ? "true" : "false");
+            printf("  \"pcr7_match_checked\": %s,\n", status.pcr7_match_checked ? "true" : "false");
+            printf("  \"pcr7_matches\": %s,\n", status.pcr7_matches ? "true" : "false");
+            printf("  \"pcr7_sealed_count\": %u,\n", status.pcr7_sealed_count);
+            printf("  \"pcr7_config_count\": %u,\n", cfg.pcr7_digest_count);
+            printf("  \"pcr7_current\": ");
+            print_json_escaped(status.pcr7_current_hex);
+            printf(",\n");
             printf("  \"pam_enabled\": %s,\n", pam_active ? "true" : "false");
             printf("  \"distro\": ");
             print_json_escaped(pam_manager_distro_name(distro));
@@ -721,10 +736,25 @@ int main(int argc, char **argv) {
                                : (status.secure_boot_state == 0) ? "Disabled"
                                : "Unavailable (non-UEFI or restricted)";
             printf("Keyring Auto-Unlock:    %s\n", kr_str);
-            printf("Secure Boot PCR 7:      %s (UEFI Secure Boot: %s%s)\n",
-                   status.pcr7_bound ? "Bound" : "Not bound",
+            char pcr7_bound_buf[64];
+            if (!status.pcr7_bound) {
+                snprintf(pcr7_bound_buf, sizeof(pcr7_bound_buf), "Not bound");
+            } else if (status.pcr7_sealed_count > 1) {
+                snprintf(pcr7_bound_buf, sizeof(pcr7_bound_buf), "Bound (%u boot profiles)", status.pcr7_sealed_count);
+            } else {
+                snprintf(pcr7_bound_buf, sizeof(pcr7_bound_buf), "Bound");
+            }
+            const char *pcr7_match_str = "";
+            if (status.is_enrolled && status.pcr7_bound && status.pcr7_match_checked) {
+                pcr7_match_str = status.pcr7_matches
+                                 ? ", policy matched"
+                                 : ", MISMATCH — current boot PCR 7 not authorized";
+            }
+            printf("Secure Boot PCR 7:      %s (UEFI Secure Boot: %s%s%s)\n",
+                   pcr7_bound_buf,
                    sb_str,
-                   status.pcr7_checked ? (status.pcr7_populated ? ", PCR 7 populated" : ", PCR 7 empty") : "");
+                   status.pcr7_checked ? (status.pcr7_populated ? ", PCR 7 populated" : ", PCR 7 empty") : "",
+                   pcr7_match_str);
             printf("PAM Integration:        %s (Detected Distro: %s)\n",
                    pam_active ? "Active" : "Inactive (Run: sudo tpm-pin-ctl pam enable)",
                    pam_manager_distro_name(distro));
@@ -1530,8 +1560,9 @@ int main(int argc, char **argv) {
         }
 
         /* 10. Per-user sealed blob permissions, format, SRK & live TPM load verification */
+        tpm_pin_blob_audit_t baudit;
+        memset(&baudit, 0, sizeof(baudit));
         if (status.is_enrolled) {
-            tpm_pin_blob_audit_t baudit;
             bool baudit_ok = tpm_pin_audit_user_blob(uid, &cfg, &baudit);
             if (!baudit_ok) {
                 diag_add_fix(checks, &nchecks, cap, "blob_integrity", "Sealed Blob & TPM Load", "fail",
@@ -1547,6 +1578,27 @@ int main(int argc, char **argv) {
         }
 
         /* 11. Enrollment & Config sync */
+        bool pcr7_cfg_out_of_sync = false;
+        if (status.is_enrolled && cfg.bind_pcr7 && status.pcr7_bound && cfg.pcr7_digest_count > 0) {
+            uint8_t sealed_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+            size_t sealed_count = tpm_pin_get_user_pcr7_digests(uid, &cfg, sealed_digests, TPM_PIN_MAX_PCR7_DIGESTS);
+            if (sealed_count > 0) {
+                for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
+                    bool found = false;
+                    for (size_t j = 0; j < sealed_count; j++) {
+                        if (memcmp(cfg.pcr7_digests[i], sealed_digests[j], TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        pcr7_cfg_out_of_sync = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         if (!status.is_enrolled) {
             diag_add(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "info",
                      "User '%s' (UID %u) has no PIN enrolled.",
@@ -1561,6 +1613,11 @@ int main(int argc, char **argv) {
                          "Config bind_pcr7=%s differs from sealed blob (%s).",
                          cfg.bind_pcr7 ? "true" : "false",
                          status.pcr7_bound ? "bound" : "unbound");
+        } else if (pcr7_cfg_out_of_sync) {
+            diag_add_fix(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
+                         "Run 'sudo tpm-pin-ctl enroll' (or Change PIN if current boot already matches) to re-seal with all configured PCR 7 profiles.",
+                         "Configured pcr7_digests (%u) include boot profile(s) not yet sealed into user '%s' blob.",
+                         cfg.pcr7_digest_count, username ? username : "unknown");
         } else if (cfg.enable_keyring_unlock && !status.keyring_pwd_saved) {
             diag_add_fix(checks, &nchecks, cap, "enrollment_sync", "PIN Enrollment & Config Sync", "warn",
                          "Re-enroll PIN ('sudo tpm-pin-ctl enroll') or disable enable_keyring_unlock.",
@@ -1573,20 +1630,39 @@ int main(int argc, char **argv) {
                      status.keyring_pwd_saved ? "saved" : "none");
         }
 
-        /* 12. UEFI Secure Boot & PCR 7 integrity (TPM + sysfs SHA-256 PCR 7 probe) */
+        /* 12. UEFI Secure Boot & PCR 7 integrity (TPM + sysfs SHA-256 PCR 7 probe + policy match) */
         bool pcr7_active = cfg.bind_pcr7 || status.pcr7_bound;
         char pcr7_prefix[16] = {0};
         bool sysfs_pcr7_pop = false;
         bool sysfs_pcr7_ok = tpm_engine_is_pcr7_populated_sysfs(&sysfs_pcr7_pop, pcr7_prefix, sizeof(pcr7_prefix));
         bool pcr7_checked = status.pcr7_checked || sysfs_pcr7_ok;
         bool pcr7_populated = status.pcr7_checked ? status.pcr7_populated : sysfs_pcr7_pop;
+        if (pcr7_prefix[0] == '\0' && status.pcr7_current_hex[0] != '\0') {
+            snprintf(pcr7_prefix, sizeof(pcr7_prefix), "%.12s", status.pcr7_current_hex);
+        }
 
-        if (status.secure_boot_state == 1) {
+        bool match_checked = status.pcr7_match_checked || baudit.pcr7_policy_checked;
+        bool match_ok = status.pcr7_match_checked ? status.pcr7_matches : baudit.pcr7_policy_matches;
+        uint32_t sealed_profiles = status.pcr7_sealed_count ? status.pcr7_sealed_count : baudit.pcr7_sealed_count;
+        if (sealed_profiles == 0) sealed_profiles = 1;
+
+        if (status.is_enrolled && status.pcr7_bound && match_checked && !match_ok) {
+            diag_add_fix(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "fail",
+                         "Run 'sudo tpm-pin-ctl pcr7 add && sudo tpm-pin-ctl enroll' to authorize this boot entry alongside existing boot profile(s), or set bind_pcr7=false and re-enroll.",
+                         "Current SHA-256 PCR 7 (%s...) does not match any of the %u sealed boot profile(s); PIN authentication will fall back to password.",
+                         pcr7_prefix[0] ? pcr7_prefix : "unknown",
+                         sealed_profiles);
+        } else if (status.secure_boot_state == 1) {
             if (pcr7_checked && !pcr7_populated) {
                 diag_add_fix(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7",
                              pcr7_active ? "fail" : "warn",
                              "Disable bind_pcr7 or inspect firmware TPM event log; SHA-256 PCR 7 is unmeasured.",
                              "UEFI Secure Boot is enabled, but SHA-256 PCR 7 currently reads all zeroes.");
+            } else if (status.is_enrolled && status.pcr7_bound && match_checked && match_ok) {
+                diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "pass",
+                         "UEFI Secure Boot is enabled and SHA-256 PCR 7 (%s...) matches sealed policy (%u boot profile%s).",
+                         pcr7_prefix[0] ? pcr7_prefix : "verified",
+                         sealed_profiles, (sealed_profiles == 1) ? "" : "s");
             } else if (pcr7_checked && pcr7_prefix[0] != '\0') {
                 diag_add(checks, &nchecks, cap, "secure_boot_pcr7", "UEFI Secure Boot & PCR 7", "pass",
                          "UEFI Secure Boot is enabled and SHA-256 PCR 7 is populated (%s...).", pcr7_prefix);
@@ -1831,6 +1907,225 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (strcmp(action, "pcr7") == 0) {
+        const char *sub = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "list";
+        if (strcmp(sub, "list") == 0 || strcmp(sub, "status") == 0) {
+            tpm_pin_status_t st;
+            tpm_pin_get_user_status(uid, &cfg, &st);
+            uint8_t sealed_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+            size_t sealed_count = st.is_enrolled
+                                  ? tpm_pin_get_user_pcr7_digests(uid, &cfg, sealed_digests, TPM_PIN_MAX_PCR7_DIGESTS)
+                                  : 0;
+
+            if (json_output) {
+                printf("{\n");
+                printf("  \"user\": ");
+                print_json_escaped(username ? username : "unknown");
+                printf(",\n");
+                printf("  \"uid\": %u,\n", (unsigned int)uid);
+                printf("  \"bind_pcr7\": %s,\n", cfg.bind_pcr7 ? "true" : "false");
+                printf("  \"pcr7_bound\": %s,\n", st.pcr7_bound ? "true" : "false");
+                printf("  \"pcr7_current\": ");
+                print_json_escaped(st.pcr7_current_hex);
+                printf(",\n");
+                printf("  \"pcr7_match_checked\": %s,\n", st.pcr7_match_checked ? "true" : "false");
+                printf("  \"pcr7_matches\": %s,\n", st.pcr7_matches ? "true" : "false");
+                printf("  \"pcr7_sealed_count\": %u,\n", st.pcr7_sealed_count);
+                printf("  \"sealed_digests\": [");
+                for (size_t i = 0; i < sealed_count; i++) {
+                    char hex[65];
+                    tpm_pin_format_hex32(sealed_digests[i], hex);
+                    printf("%s\"%s\"", (i > 0) ? ", " : "", hex);
+                }
+                printf("],\n");
+                printf("  \"configured_digests\": [");
+                for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
+                    char hex[65];
+                    tpm_pin_format_hex32(cfg.pcr7_digests[i], hex);
+                    printf("%s\"%s\"", (i > 0) ? ", " : "", hex);
+                }
+                printf("]\n");
+                printf("}\n");
+            } else {
+                printf("Target User:        %s (UID: %u)\n", username ? username : "unknown", (unsigned int)uid);
+                printf("bind_pcr7 Config:   %s\n", cfg.bind_pcr7 ? "true" : "false");
+                printf("Current PCR 7:      %s\n", st.pcr7_current_hex[0] ? st.pcr7_current_hex : "(unavailable)");
+                if (st.is_enrolled && st.pcr7_bound) {
+                    const char *mstr = st.pcr7_match_checked
+                                       ? (st.pcr7_matches ? "MATCHED" : "MISMATCH (not in sealed policy)")
+                                       : "Unknown";
+                    printf("Sealed Policy:      Bound (%u profile%s) — %s\n",
+                           st.pcr7_sealed_count ? st.pcr7_sealed_count : 1U,
+                           (st.pcr7_sealed_count == 1 || st.pcr7_sealed_count == 0) ? "" : "s",
+                           mstr);
+                    if (sealed_count > 0) {
+                        for (size_t i = 0; i < sealed_count; i++) {
+                            char hex[65];
+                            tpm_pin_format_hex32(sealed_digests[i], hex);
+                            bool is_cur = (st.pcr7_current_hex[0] != '\0' && strcasecmp(hex, st.pcr7_current_hex) == 0);
+                            printf("  Sealed [%zu]:       %s%s\n", i + 1, hex, is_cur ? " (current boot)" : "");
+                        }
+                    }
+                } else {
+                    printf("Sealed Policy:      %s\n", st.is_enrolled ? "Not PCR 7 bound" : "Not enrolled");
+                }
+                printf("Configured Profiles (%u/%u):\n", cfg.pcr7_digest_count, TPM_PIN_MAX_PCR7_DIGESTS);
+                if (cfg.pcr7_digest_count == 0) {
+                    printf("  (none — uses current boot PCR 7 only during enroll/change-pin)\n");
+                } else {
+                    for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
+                        char hex[65];
+                        tpm_pin_format_hex32(cfg.pcr7_digests[i], hex);
+                        bool is_cur = (st.pcr7_current_hex[0] != '\0' && strcasecmp(hex, st.pcr7_current_hex) == 0);
+                        printf("  [%u] %s%s\n", i + 1, hex, is_cur ? " (current boot)" : "");
+                    }
+                }
+            }
+            exit_code = 0;
+            goto cleanup;
+        } else if (strcmp(sub, "add") == 0) {
+            if (geteuid() != 0) {
+                fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
+                goto cleanup;
+            }
+            uint8_t new_digest[TPM_PIN_PCR7_DIGEST_LEN];
+            bool have_digest = false;
+            if (arg_digest) {
+                if (!tpm_pin_parse_hex32(arg_digest, new_digest)) {
+                    fprintf(stderr, "Error: --digest must be a 64-character hexadecimal SHA-256 PCR 7 digest.\n");
+                    goto cleanup;
+                }
+                have_digest = true;
+            } else {
+                ESYS_CONTEXT *ctx = NULL;
+                if (tpm_engine_init(cfg.tcti_name, &ctx) == TSS2_RC_SUCCESS && ctx) {
+                    have_digest = tpm_engine_read_pcr7(ctx, new_digest);
+                    tpm_engine_destroy(&ctx);
+                }
+                if (!have_digest && cfg.tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
+                    have_digest = tpm_engine_read_pcr7_sysfs(new_digest);
+                }
+                if (!have_digest) {
+                    fprintf(stderr, "Error: Failed to read current SHA-256 PCR 7 digest from TPM or sysfs.\n");
+                    goto cleanup;
+                }
+            }
+
+            /* Seed from existing sealed digests if config list was empty so prior boot stays authorized */
+            if (cfg.pcr7_digest_count == 0) {
+                uint8_t existing[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+                size_t ex_count = tpm_pin_get_user_pcr7_digests(uid, &cfg, existing, TPM_PIN_MAX_PCR7_DIGESTS);
+                for (size_t i = 0; i < ex_count && cfg.pcr7_digest_count < TPM_PIN_MAX_PCR7_DIGESTS; i++) {
+                    memcpy(cfg.pcr7_digests[cfg.pcr7_digest_count++], existing[i], TPM_PIN_PCR7_DIGEST_LEN);
+                }
+            }
+
+            bool already = false;
+            for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
+                if (memcmp(cfg.pcr7_digests[i], new_digest, TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                    already = true;
+                    break;
+                }
+            }
+
+            char hex[65];
+            tpm_pin_format_hex32(new_digest, hex);
+            if (!already) {
+                if (cfg.pcr7_digest_count >= TPM_PIN_MAX_PCR7_DIGESTS) {
+                    fprintf(stderr, "Error: Maximum of %u authorized PCR 7 boot profiles already configured.\n",
+                            TPM_PIN_MAX_PCR7_DIGESTS);
+                    goto cleanup;
+                }
+                memcpy(cfg.pcr7_digests[cfg.pcr7_digest_count++], new_digest, TPM_PIN_PCR7_DIGEST_LEN);
+            }
+            if (!cfg.bind_pcr7) {
+                cfg.bind_pcr7 = true;
+            }
+            if (!tpm_pin_config_save(NULL, &cfg)) {
+                fprintf(stderr, "Error: Failed to save configuration.\n");
+                goto cleanup;
+            }
+            printf("%s PCR 7 profile %s (%u/%u configured).\n",
+                   already ? "PCR 7 profile already present:" : "Added",
+                   hex, cfg.pcr7_digest_count, TPM_PIN_MAX_PCR7_DIGESTS);
+            printf("Next step: run 'sudo tpm-pin-ctl enroll --user %s' (or 'change-pin' if current boot already matches) to re-seal the TPM blob.\n",
+                   username ? username : "unknown");
+            exit_code = 0;
+            goto cleanup;
+        } else if (strcmp(sub, "remove") == 0) {
+            if (geteuid() != 0) {
+                fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
+                goto cleanup;
+            }
+            const char *target = (argc >= 4 && argv[3][0] != '-') ? argv[3] : arg_digest;
+            if (!target || target[0] == '\0') {
+                fprintf(stderr, "Error: Usage: %s pcr7 remove <index|hex-prefix|64-hex>\n", argv[0]);
+                goto cleanup;
+            }
+            int remove_idx = -1;
+            uint32_t idx_val = 0;
+            if (parse_u32_strict(target, &idx_val) && idx_val >= 1 && idx_val <= cfg.pcr7_digest_count) {
+                remove_idx = (int)(idx_val - 1);
+            } else {
+                size_t tlen = strlen(target);
+                if (tlen < 6) {
+                    fprintf(stderr, "Error: Specify a 1-based index (1-%u) or at least 6 hex characters.\n",
+                            cfg.pcr7_digest_count);
+                    goto cleanup;
+                }
+                int matches = 0;
+                for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
+                    char hex[65];
+                    tpm_pin_format_hex32(cfg.pcr7_digests[i], hex);
+                    if (strncasecmp(hex, target, tlen) == 0) {
+                        remove_idx = (int)i;
+                        matches++;
+                    }
+                }
+                if (matches > 1) {
+                    fprintf(stderr, "Error: Ambiguous hex prefix '%s' matched %d profiles.\n", target, matches);
+                    goto cleanup;
+                }
+            }
+            if (remove_idx < 0 || (uint32_t)remove_idx >= cfg.pcr7_digest_count) {
+                fprintf(stderr, "Error: No matching configured PCR 7 profile found for '%s'.\n", target);
+                goto cleanup;
+            }
+            char removed_hex[65];
+            tpm_pin_format_hex32(cfg.pcr7_digests[remove_idx], removed_hex);
+            for (uint32_t i = (uint32_t)remove_idx; i + 1 < cfg.pcr7_digest_count; i++) {
+                memcpy(cfg.pcr7_digests[i], cfg.pcr7_digests[i + 1], TPM_PIN_PCR7_DIGEST_LEN);
+            }
+            cfg.pcr7_digest_count--;
+            memset(cfg.pcr7_digests[cfg.pcr7_digest_count], 0, TPM_PIN_PCR7_DIGEST_LEN);
+            if (!tpm_pin_config_save(NULL, &cfg)) {
+                fprintf(stderr, "Error: Failed to save configuration.\n");
+                goto cleanup;
+            }
+            printf("Removed PCR 7 profile %s (%u remaining). Re-seal your PIN ('sudo tpm-pin-ctl enroll' or 'change-pin') to update the TPM blob.\n",
+                   removed_hex, cfg.pcr7_digest_count);
+            exit_code = 0;
+            goto cleanup;
+        } else if (strcmp(sub, "clear") == 0) {
+            if (geteuid() != 0) {
+                fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
+                goto cleanup;
+            }
+            cfg.pcr7_digest_count = 0;
+            memset(cfg.pcr7_digests, 0, sizeof(cfg.pcr7_digests));
+            if (!tpm_pin_config_save(NULL, &cfg)) {
+                fprintf(stderr, "Error: Failed to save configuration.\n");
+                goto cleanup;
+            }
+            printf("Cleared configured PCR 7 boot profiles. Re-seal your PIN to bind only to the active boot.\n");
+            exit_code = 0;
+            goto cleanup;
+        } else {
+            fprintf(stderr, "Error: Unknown pcr7 subcommand '%s'. Expected list, status, add, remove, or clear.\n", sub);
+            goto cleanup;
+        }
+    }
+
     if (strcmp(action, "da-reset") == 0) {
         if (geteuid() != 0) {
             fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
@@ -1942,6 +2237,11 @@ int main(int argc, char **argv) {
                 printf("  \"enable_polkit\": %s,\n", cfg.enable_polkit ? "true" : "false");
                 printf("  \"enable_keyring_unlock\": %s,\n", cfg.enable_keyring_unlock ? "true" : "false");
                 printf("  \"bind_pcr7\": %s,\n", cfg.bind_pcr7 ? "true" : "false");
+                char pcr7_list_buf[TPM_PIN_MAX_PCR7_DIGESTS * 66 + 4];
+                tpm_pin_config_format_pcr7_digests(&cfg, pcr7_list_buf, sizeof(pcr7_list_buf));
+                printf("  \"pcr7_digests\": ");
+                print_json_escaped(pcr7_list_buf);
+                printf(",\n");
                 printf("  \"da_max_tries\": %u,\n", cfg.da_max_tries);
                 printf("  \"da_recovery_time\": %u,\n", cfg.da_recovery_time);
                 printf("  \"da_lockout_recovery\": %u,\n", cfg.da_lockout_recovery);
@@ -1963,6 +2263,9 @@ int main(int argc, char **argv) {
                 printf("enable_polkit = %s\n", cfg.enable_polkit ? "true" : "false");
                 printf("enable_keyring_unlock = %s\n", cfg.enable_keyring_unlock ? "true" : "false");
                 printf("bind_pcr7 = %s\n", cfg.bind_pcr7 ? "true" : "false");
+                char pcr7_list_buf[TPM_PIN_MAX_PCR7_DIGESTS * 66 + 4];
+                tpm_pin_config_format_pcr7_digests(&cfg, pcr7_list_buf, sizeof(pcr7_list_buf));
+                printf("pcr7_digests = %s\n", pcr7_list_buf[0] ? pcr7_list_buf : "(none)");
                 printf("da_max_tries = %u\n", cfg.da_max_tries);
                 printf("da_recovery_time = %u\n", cfg.da_recovery_time);
                 printf("da_lockout_recovery = %u\n", cfg.da_lockout_recovery);
@@ -1990,6 +2293,11 @@ int main(int argc, char **argv) {
             else if (strcasecmp(key, "enable_polkit") == 0) printf("%s\n", cfg.enable_polkit ? "true" : "false");
             else if (strcasecmp(key, "enable_keyring_unlock") == 0) printf("%s\n", cfg.enable_keyring_unlock ? "true" : "false");
             else if (strcasecmp(key, "bind_pcr7") == 0) printf("%s\n", cfg.bind_pcr7 ? "true" : "false");
+            else if (strcasecmp(key, "pcr7_digests") == 0) {
+                char pcr7_list_buf[TPM_PIN_MAX_PCR7_DIGESTS * 66 + 4];
+                tpm_pin_config_format_pcr7_digests(&cfg, pcr7_list_buf, sizeof(pcr7_list_buf));
+                printf("%s\n", pcr7_list_buf);
+            }
             else if (strcasecmp(key, "da_max_tries") == 0) printf("%u\n", cfg.da_max_tries);
             else if (strcasecmp(key, "da_recovery_time") == 0) printf("%u\n", cfg.da_recovery_time);
             else if (strcasecmp(key, "da_lockout_recovery") == 0) printf("%u\n", cfg.da_lockout_recovery);
@@ -2073,6 +2381,19 @@ int main(int argc, char **argv) {
                     goto cleanup;
                 }
                 cfg.bind_pcr7 = bval;
+            } else if (strcasecmp(key, "pcr7_digests") == 0) {
+                uint8_t parsed_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+                uint32_t parsed_count = 0;
+                if (!tpm_pin_config_parse_pcr7_digests(val, parsed_digests, &parsed_count)) {
+                    fprintf(stderr, "Error: pcr7_digests must be empty or a comma-separated list of up to %u 64-hex SHA-256 digests.\n",
+                            TPM_PIN_MAX_PCR7_DIGESTS);
+                    goto cleanup;
+                }
+                memset(cfg.pcr7_digests, 0, sizeof(cfg.pcr7_digests));
+                if (parsed_count > 0) {
+                    memcpy(cfg.pcr7_digests, parsed_digests, parsed_count * TPM_PIN_PCR7_DIGEST_LEN);
+                }
+                cfg.pcr7_digest_count = parsed_count;
             } else if (strcasecmp(key, "da_max_tries") == 0) {
                 if (!parse_u32_strict(val, &uval) || uval < 1 || uval > 1000) {
                     fprintf(stderr, "Error: da_max_tries must be between 1 and 1000\n");

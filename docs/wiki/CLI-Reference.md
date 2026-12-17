@@ -17,6 +17,7 @@ Full manual pages are installed locally (`man tpm-pin-ctl`, `man tpm-pin-setting
 | `tpm-pin-ctl list [--json]` | Optional | List enrolled user(s); root lists all users, user lists self |
 | `tpm-pin-ctl doctor [--json] [--strict] [--user <user>]` | Optional | Run 15 healthchecks (adds live `Esys_Load` + hardware DA counters as root); `--strict` fails on warnings |
 | `tpm-pin-ctl pam <enable \| disable [--uninstall] \| status>` | Yes (except `status`) | Manage distro PAM stack integration & Polkit drop-in |
+| `tpm-pin-ctl pcr7 <list \| status \| add [--digest <64-hex>] \| remove <idx\|hex> \| clear>` | Yes (except `list`/`status`) | Inspect or manage multi-boot SHA-256 PCR 7 profiles (`PolicyOR`, up to 8) |
 | `tpm-pin-ctl da-reset [--lockout-auth-stdin]` | Yes | Reset hardware TPM and per-user DA lockout counters |
 | `tpm-pin-ctl da-config --max-tries <n> --recovery-sec <s> [--lockout-recovery <s>] [--lockout-auth-stdin]` | Yes | Persist DA limits and program TPM hardware registers |
 | `tpm-pin-ctl config list [--json]` | No | Show all settings in `/etc/tpm-pin/config.conf` |
@@ -47,6 +48,7 @@ Stored in `/etc/tpm-pin/config.conf` (root-owned, mode `0644`):
 - `disallow_simple_pins` (bool, default `true`)
 - `enable_login`, `enable_lockscreen`, `enable_sudo`, `enable_polkit`, `enable_keyring_unlock` (bool, defaults `true`)
 - `bind_pcr7` (bool, default `false` — recommended `true` on UEFI Secure Boot)
+- `pcr7_digests` (comma-separated 64-hex SHA-256 PCR 7 digests, up to 8, default empty)
 - `da_max_tries`, `da_recovery_time`, `da_lockout_recovery` (int, defaults `5`, `600`, `86400`)
 - `tcti_name` (string, optional TCTI override)
 - `data_dir` (string, default `/var/lib/tpm-pin`)

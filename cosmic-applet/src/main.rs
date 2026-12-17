@@ -196,6 +196,12 @@ impl cosmic::Application for SecurePinApplet {
                 menu_button(text::body("Test PIN").width(Length::Fill))
                     .on_press(Message::OpenSettings(Some("--verify"))),
             );
+            if self.snapshot.pcr7_mismatch {
+                content = content.push(
+                    menu_button(text::body("Fix PCR 7 Mismatch").width(Length::Fill))
+                        .on_press(Message::OpenSettings(Some("--diagnostics"))),
+                );
+            }
             if self.snapshot.keyring_stale {
                 content = content.push(
                     menu_button(text::body("Sync Keyring Password").width(Length::Fill))

@@ -31,6 +31,19 @@ typedef struct __attribute__((packed)) {
     uint32_t flags;
 } tpm_sealed_meta_t;
 
+#define TPM_PIN_META_PCR7_MAGIC 0x50435237U /* "PCR7" */
+
+typedef struct __attribute__((packed)) {
+    uint32_t pcr7_magic;
+    uint8_t  pcr7_count;
+    uint8_t  reserved[3];
+} tpm_sealed_meta_pcr7_hdr_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t count;
+    uint8_t reserved[3];
+} tpm_sealed_blob_pcr7_hdr_t;
+
 #define TPM_PIN_AAD_LEN 54
 
 static void get_user_blob_path(uid_t uid, const tpm_pin_config_t *cfg, char *out_path, size_t out_len) {
@@ -98,8 +111,11 @@ static FILE *open_regular_file_ro(const char *path, bool system_dir) {
     return f;
 }
 
-static bool read_meta_flags_with_mtime(const char *meta_path, bool system_dir,
-                                       uint32_t *flags_out, time_t *mtime_out) {
+static bool read_meta_full(const char *meta_path, bool system_dir,
+                           uint32_t *flags_out, time_t *mtime_out,
+                           uint8_t pcr7_digests_out[][TPM_PIN_PCR7_DIGEST_LEN],
+                           size_t *pcr7_count_out) {
+    if (pcr7_count_out) *pcr7_count_out = 0;
     int mfd = open(meta_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (mfd < 0) return false;
     struct stat mst;
@@ -117,11 +133,36 @@ static bool read_meta_flags_with_mtime(const char *meta_path, bool system_dir,
                 if (flags_out) *flags_out = meta.flags;
                 if (mtime_out) *mtime_out = mst.st_mtime;
                 ok = true;
+
+                if (pcr7_digests_out || pcr7_count_out) {
+                    tpm_sealed_meta_pcr7_hdr_t phdr;
+                    if (read(mfd, &phdr, sizeof(phdr)) == (ssize_t)sizeof(phdr) &&
+                        phdr.pcr7_magic == TPM_PIN_META_PCR7_MAGIC &&
+                        phdr.pcr7_count >= 1 &&
+                        phdr.pcr7_count <= TPM_PIN_MAX_PCR7_DIGESTS &&
+                        phdr.reserved[0] == 0 && phdr.reserved[1] == 0 && phdr.reserved[2] == 0) {
+                        uint8_t buf[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+                        size_t need = (size_t)phdr.pcr7_count * TPM_PIN_PCR7_DIGEST_LEN;
+                        if (read(mfd, buf, need) == (ssize_t)need) {
+                            if (pcr7_digests_out) {
+                                memcpy(pcr7_digests_out, buf, need);
+                            }
+                            if (pcr7_count_out) {
+                                *pcr7_count_out = phdr.pcr7_count;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
     close(mfd);
     return ok;
+}
+
+static bool read_meta_flags_with_mtime(const char *meta_path, bool system_dir,
+                                       uint32_t *flags_out, time_t *mtime_out) {
+    return read_meta_full(meta_path, system_dir, flags_out, mtime_out, NULL, NULL);
 }
 
 static bool read_meta_flags(const char *meta_path, bool system_dir, uint32_t *flags_out) {
@@ -141,7 +182,9 @@ static uint32_t decay_failed_tries(uint32_t raw_fails, time_t meta_mtime, uint32
     return (decayed >= raw_fails) ? 0 : (raw_fails - (uint32_t)decayed);
 }
 
-static bool write_user_meta_flags(uid_t uid, const tpm_pin_config_t *cfg, uint32_t flags) {
+static bool write_user_meta_full(uid_t uid, const tpm_pin_config_t *cfg, uint32_t flags,
+                                 const uint8_t (*pcr7_digests)[TPM_PIN_PCR7_DIGEST_LEN],
+                                 size_t pcr7_count) {
     bool sys_dir = is_system_data_dir(cfg);
     char dir_path[512];
     get_user_dir_path(uid, cfg, dir_path, sizeof(dir_path));
@@ -176,23 +219,48 @@ static bool write_user_meta_flags(uid_t uid, const tpm_pin_config_t *cfg, uint32
     meta.version = TPM_PIN_VERSION;
     meta.flags = flags;
 
-    bool ok = false;
-    if (write(mfd, &meta, sizeof(meta)) == (ssize_t)sizeof(meta) &&
-        fchmod(mfd, 0644) == 0 && fsync(mfd) == 0) {
+    bool ok = (write(mfd, &meta, sizeof(meta)) == (ssize_t)sizeof(meta));
+    if (ok && pcr7_digests && pcr7_count >= 1 && pcr7_count <= TPM_PIN_MAX_PCR7_DIGESTS) {
+        tpm_sealed_meta_pcr7_hdr_t phdr;
+        memset(&phdr, 0, sizeof(phdr));
+        phdr.pcr7_magic = TPM_PIN_META_PCR7_MAGIC;
+        phdr.pcr7_count = (uint8_t)pcr7_count;
+        size_t need = pcr7_count * TPM_PIN_PCR7_DIGEST_LEN;
+        if (write(mfd, &phdr, sizeof(phdr)) != (ssize_t)sizeof(phdr) ||
+            write(mfd, pcr7_digests, need) != (ssize_t)need) {
+            ok = false;
+        }
+    }
+
+    if (ok && fchmod(mfd, 0644) == 0 && fsync(mfd) == 0) {
         close(mfd);
         if (renameat(dir_dfd, meta_tmp_name, dir_dfd, "sealed.meta") == 0) {
             ok = true;
         } else {
             unlinkat(dir_dfd, meta_tmp_name, 0);
+            ok = false;
         }
     } else {
         close(mfd);
         unlinkat(dir_dfd, meta_tmp_name, 0);
+        ok = false;
     }
 
     (void)fsync(dir_dfd);
     close(dir_dfd);
     return ok;
+}
+
+static bool write_user_meta_flags(uid_t uid, const tpm_pin_config_t *cfg, uint32_t flags) {
+    bool sys_dir = is_system_data_dir(cfg);
+    char meta_path[512];
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+    uint8_t existing_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    size_t existing_count = 0;
+    (void)read_meta_full(meta_path, sys_dir, NULL, NULL, existing_digests, &existing_count);
+    return write_user_meta_full(uid, cfg, flags,
+                                existing_count > 0 ? existing_digests : NULL,
+                                existing_count);
 }
 
 uint32_t tpm_pin_get_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg) {
@@ -261,7 +329,7 @@ static void set_user_failed_tries(uid_t uid, const tpm_pin_config_t *cfg, uint32
                 (keyring_saved ? FLAG_KEYRING_PWD_STORED : 0);
     }
 
-    uint32_t low_flags = flags & (FLAG_PCR7_BOUND | FLAG_KEYRING_PWD_STORED | FLAG_KEYRING_PWD_STALE);
+    uint32_t low_flags = flags & META_PERSISTENT_FLAGS_MASK;
     uint32_t new_flags = low_flags | ((count << META_FAIL_COUNT_SHIFT) & META_FAIL_COUNT_MASK);
     (void)write_user_meta_flags(uid, cfg, new_flags);
 }
@@ -424,10 +492,50 @@ bool tpm_pin_enroll_user(uid_t uid, const char *pin, const char *password, const
     memset(&priv, 0, sizeof(priv));
     memset(&pub, 0, sizeof(pub));
 
-    rc = tpm_engine_seal_key(
+    uint8_t effective_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    size_t effective_count = 0;
+
+    if (cfg->bind_pcr7) {
+        uint8_t live_pcr7[TPM_PIN_PCR7_DIGEST_LEN];
+        if (!tpm_engine_read_pcr7(esys, live_pcr7)) {
+            tpm_pin_zero(auth, sizeof(auth));
+            tpm_engine_destroy(&esys);
+            tpm_pin_zero(salt, sizeof(salt));
+            tpm_pin_zero(master_key, sizeof(master_key));
+            return false;
+        }
+        memcpy(effective_digests[0], live_pcr7, TPM_PIN_PCR7_DIGEST_LEN);
+        effective_count = 1;
+
+        uint32_t cfg_count = cfg->pcr7_digest_count;
+        if (cfg_count > TPM_PIN_MAX_PCR7_DIGESTS) cfg_count = TPM_PIN_MAX_PCR7_DIGESTS;
+        for (uint32_t i = 0; i < cfg_count; i++) {
+            bool dup = false;
+            for (size_t j = 0; j < effective_count; j++) {
+                if (memcmp(effective_digests[j], cfg->pcr7_digests[i], TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                if (effective_count >= TPM_PIN_MAX_PCR7_DIGESTS) {
+                    tpm_pin_zero(auth, sizeof(auth));
+                    tpm_engine_destroy(&esys);
+                    tpm_pin_zero(salt, sizeof(salt));
+                    tpm_pin_zero(master_key, sizeof(master_key));
+                    return false;
+                }
+                memcpy(effective_digests[effective_count], cfg->pcr7_digests[i], TPM_PIN_PCR7_DIGEST_LEN);
+                effective_count++;
+            }
+        }
+    }
+
+    rc = tpm_engine_seal_key_pcr7_list(
         esys,
         auth, sizeof(auth),
-        cfg->bind_pcr7,
+        (effective_count > 0) ? effective_digests : NULL,
+        effective_count,
         master_key, sizeof(master_key),
         &priv, &pub
     );
@@ -504,6 +612,7 @@ bool tpm_pin_enroll_user(uid_t uid, const char *pin, const char *password, const
     hdr.magic = TPM_PIN_MAGIC;
     hdr.version = TPM_PIN_VERSION;
     hdr.flags = (cfg->bind_pcr7 ? FLAG_PCR7_BOUND : 0) |
+                ((effective_count >= 2) ? FLAG_PCR7_MULTI : 0) |
                 ((pwd_len > 0) ? FLAG_KEYRING_PWD_STORED : 0);
     memcpy(hdr.salt, salt, sizeof(salt));
     tpm_pin_zero(salt, sizeof(salt));
@@ -586,11 +695,21 @@ bool tpm_pin_enroll_user(uid_t uid, const char *pin, const char *password, const
     bool write_ok = (fwrite(&hdr, sizeof(hdr), 1, f) == 1 &&
                      fwrite(priv_buf, 1, priv_off, f) == priv_off &&
                      fwrite(pub_buf, 1, pub_off, f) == pub_off &&
-                     fwrite(ciphertext, 1, pt_len, f) == pt_len &&
-                     !ferror(f) &&
-                     fchmod(fd, 0600) == 0 &&
-                     fflush(f) == 0 &&
-                     fsync(fd) == 0);
+                     fwrite(ciphertext, 1, pt_len, f) == pt_len);
+    if (write_ok && effective_count >= 2) {
+        tpm_sealed_blob_pcr7_hdr_t bhdr;
+        memset(&bhdr, 0, sizeof(bhdr));
+        bhdr.count = (uint8_t)effective_count;
+        if (fwrite(&bhdr, sizeof(bhdr), 1, f) != 1 ||
+            fwrite(effective_digests, TPM_PIN_PCR7_DIGEST_LEN, effective_count, f) != effective_count) {
+            write_ok = false;
+        }
+    }
+    write_ok = write_ok &&
+               !ferror(f) &&
+               fchmod(fd, 0600) == 0 &&
+               fflush(f) == 0 &&
+               fsync(fd) == 0;
     tpm_pin_zero(priv_buf, sizeof(priv_buf));
     tpm_pin_zero(pub_buf, sizeof(pub_buf));
     free(ciphertext);
@@ -610,30 +729,15 @@ bool tpm_pin_enroll_user(uid_t uid, const char *pin, const char *password, const
         return false;
     }
 
-    /* Write non-sensitive status metadata atomically so unprivileged status queries can read flags */
-    char meta_tmp_name[128];
-    snprintf(meta_tmp_name, sizeof(meta_tmp_name), "sealed.meta.tmp.%d", (int)getpid());
-    unlinkat(dir_dfd, meta_tmp_name, 0);
-    int mfd = openat(dir_dfd, meta_tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (mfd >= 0) {
-        tpm_sealed_meta_t meta;
-        meta.magic = hdr.magic;
-        meta.version = hdr.version;
-        meta.flags = hdr.flags;
-        ssize_t mw = write(mfd, &meta, sizeof(meta));
-        if (mw == (ssize_t)sizeof(meta) && fchmod(mfd, 0644) == 0 && fsync(mfd) == 0) {
-            close(mfd);
-            if (renameat(dir_dfd, meta_tmp_name, dir_dfd, "sealed.meta") != 0) {
-                unlinkat(dir_dfd, meta_tmp_name, 0);
-            }
-        } else {
-            close(mfd);
-            unlinkat(dir_dfd, meta_tmp_name, 0);
-        }
-    }
+    uint32_t meta_flags = hdr.flags;
     (void)fsync(dir_dfd);
     close(dir_dfd);
     tpm_pin_zero(&hdr, sizeof(hdr));
+
+    /* Write non-sensitive status metadata atomically so unprivileged status queries can read flags and PCR7 digests */
+    (void)write_user_meta_full(uid, cfg, meta_flags,
+                               (effective_count > 0) ? effective_digests : NULL,
+                               effective_count);
 
     return true;
 }
@@ -714,6 +818,24 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
         fclose(f);
         return false;
     }
+
+    uint8_t multi_pcr7[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    size_t multi_pcr7_count = 0;
+    if ((hdr.flags & FLAG_PCR7_MULTI) != 0) {
+        tpm_sealed_blob_pcr7_hdr_t bhdr;
+        if (fread(&bhdr, sizeof(bhdr), 1, f) != 1 ||
+            bhdr.count < 2 || bhdr.count > TPM_PIN_MAX_PCR7_DIGESTS ||
+            bhdr.reserved[0] != 0 || bhdr.reserved[1] != 0 || bhdr.reserved[2] != 0 ||
+            fread(multi_pcr7, TPM_PIN_PCR7_DIGEST_LEN, bhdr.count, f) != bhdr.count) {
+            tpm_pin_zero(&priv, sizeof(priv));
+            tpm_pin_zero(&pub, sizeof(pub));
+            free(ciphertext);
+            fclose(f);
+            return false;
+        }
+        multi_pcr7_count = bhdr.count;
+    }
+
     int lock_fd = fcntl(fileno(f), F_DUPFD_CLOEXEC, 0);
     fclose(f);
     if (lock_fd < 0) {
@@ -774,10 +896,12 @@ bool tpm_pin_verify_user(uid_t uid, const char *pin, const tpm_pin_config_t *cfg
     size_t key_len = sizeof(master_key);
 
     bool pcr_bound = (hdr.flags & FLAG_PCR7_BOUND) != 0;
-    rc = tpm_engine_unseal_key(
+    rc = tpm_engine_unseal_key_pcr7_list(
         esys,
         auth, sizeof(auth),
         pcr_bound,
+        (multi_pcr7_count >= 2) ? multi_pcr7 : NULL,
+        multi_pcr7_count,
         &priv, &pub,
         master_key, &key_len
     );
@@ -1087,7 +1211,7 @@ bool tpm_pin_mark_keyring_stale(uid_t uid, const tpm_pin_config_t *cfg) {
     if (read_meta_flags_with_mtime(meta_path, sys_dir, &existing_flags, &meta_mtime)) {
         uint32_t raw_fails = (existing_flags & META_FAIL_COUNT_MASK) >> META_FAIL_COUNT_SHIFT;
         uint32_t decayed_fails = decay_failed_tries(raw_fails, meta_mtime, cfg->da_recovery_time);
-        flags |= (existing_flags & (FLAG_PCR7_BOUND | FLAG_KEYRING_PWD_STORED | FLAG_KEYRING_PWD_STALE));
+        flags |= (existing_flags & META_PERSISTENT_FLAGS_MASK);
         flags |= ((decayed_fails << META_FAIL_COUNT_SHIFT) & META_FAIL_COUNT_MASK);
     }
     flags |= FLAG_KEYRING_PWD_STALE;
@@ -1139,6 +1263,97 @@ bool tpm_pin_sync_keyring_password(uid_t uid, const char *pin, const char *new_p
     return tpm_pin_enroll_user(uid, pin, new_password, &relaxed_cfg);
 }
 
+size_t tpm_pin_get_user_pcr7_digests(uid_t uid, const tpm_pin_config_t *cfg,
+                                     uint8_t out_digests[][TPM_PIN_PCR7_DIGEST_LEN],
+                                     size_t max_digests) {
+    tpm_pin_config_t local_cfg;
+    if (!cfg) {
+        tpm_pin_config_load(NULL, &local_cfg);
+        cfg = &local_cfg;
+    }
+
+    if (!tpm_pin_user_is_enrolled(uid, cfg)) {
+        return 0;
+    }
+
+    bool sys_dir = is_system_data_dir(cfg);
+    uint8_t tmp[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    size_t count = 0;
+
+    char meta_path[512];
+    get_user_meta_path(uid, cfg, meta_path, sizeof(meta_path));
+    if (read_meta_full(meta_path, sys_dir, NULL, NULL, tmp, &count) && count > 0) {
+        if (out_digests && max_digests > 0) {
+            size_t copy_n = (count < max_digests) ? count : max_digests;
+            memcpy(out_digests, tmp, copy_n * TPM_PIN_PCR7_DIGEST_LEN);
+        }
+        return count;
+    }
+
+    /* Fallback to sealed.blob if readable (e.g. running as root with legacy/missing sealed.meta) */
+    char blob_path[512];
+    get_user_blob_path(uid, cfg, blob_path, sizeof(blob_path));
+    FILE *f = open_regular_file_ro(blob_path, sys_dir);
+    if (!f) {
+        return 0;
+    }
+
+    tpm_sealed_header_t hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) == 1 &&
+        hdr.magic == TPM_PIN_MAGIC &&
+        hdr.version == TPM_PIN_VERSION &&
+        (hdr.flags & FLAG_PCR7_MULTI) != 0) {
+        long skip = (long)hdr.tpm_priv_size + (long)hdr.tpm_pub_size + (long)hdr.enc_payload_size;
+        if (fseek(f, skip, SEEK_CUR) == 0) {
+            tpm_sealed_blob_pcr7_hdr_t bhdr;
+            if (fread(&bhdr, sizeof(bhdr), 1, f) == 1 &&
+                bhdr.count >= 2 && bhdr.count <= TPM_PIN_MAX_PCR7_DIGESTS &&
+                bhdr.reserved[0] == 0 && bhdr.reserved[1] == 0 && bhdr.reserved[2] == 0 &&
+                fread(tmp, TPM_PIN_PCR7_DIGEST_LEN, bhdr.count, f) == bhdr.count) {
+                count = bhdr.count;
+            }
+        }
+    }
+    fclose(f);
+
+    if (count > 0 && out_digests && max_digests > 0) {
+        size_t copy_n = (count < max_digests) ? count : max_digests;
+        memcpy(out_digests, tmp, copy_n * TPM_PIN_PCR7_DIGEST_LEN);
+    }
+    return count;
+}
+
+static bool read_user_blob_public(uid_t uid, const tpm_pin_config_t *cfg, TPM2B_PUBLIC *out_pub) {
+    if (!cfg || !out_pub) return false;
+    bool sys_dir = is_system_data_dir(cfg);
+    char blob_path[512];
+    get_user_blob_path(uid, cfg, blob_path, sizeof(blob_path));
+    FILE *f = open_regular_file_ro(blob_path, sys_dir);
+    if (!f) return false;
+
+    tpm_sealed_header_t hdr;
+    bool ok = false;
+    if (fread(&hdr, sizeof(hdr), 1, f) == 1 &&
+        hdr.magic == TPM_PIN_MAGIC &&
+        hdr.version == TPM_PIN_VERSION &&
+        hdr.tpm_priv_size > 0 && hdr.tpm_priv_size <= sizeof(TPM2B_PRIVATE) + 64 &&
+        hdr.tpm_pub_size > 0 && hdr.tpm_pub_size <= sizeof(TPM2B_PUBLIC) + 64 &&
+        fseek(f, (long)hdr.tpm_priv_size, SEEK_CUR) == 0) {
+        uint8_t pub_buf[sizeof(TPM2B_PUBLIC) + 64];
+        if (fread(pub_buf, 1, hdr.tpm_pub_size, f) == hdr.tpm_pub_size) {
+            size_t pub_off = 0;
+            memset(out_pub, 0, sizeof(*out_pub));
+            if (Tss2_MU_TPM2B_PUBLIC_Unmarshal(pub_buf, hdr.tpm_pub_size, &pub_off, out_pub) == TSS2_RC_SUCCESS &&
+                pub_off == hdr.tpm_pub_size) {
+                ok = true;
+            }
+        }
+        tpm_pin_zero(pub_buf, sizeof(pub_buf));
+    }
+    fclose(f);
+    return ok;
+}
+
 bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_status_t *status) {
     if (!status) return false;
     memset(status, 0, sizeof(*status));
@@ -1155,10 +1370,14 @@ bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_sta
     status->keyring_pwd_stale = status->is_enrolled && status->keyring_pwd_saved &&
                                 tpm_pin_is_keyring_stale(uid, cfg);
 
+    uint8_t live_pcr7[TPM_PIN_PCR7_DIGEST_LEN];
+    bool have_live_pcr7 = false;
+
     ESYS_CONTEXT *esys = NULL;
     TSS2_RC rc = tpm_engine_init(cfg->tcti_name, &esys);
     if (rc == TSS2_RC_SUCCESS && esys) {
         tpm_engine_get_status(esys, status);
+        have_live_pcr7 = tpm_engine_read_pcr7(esys, live_pcr7);
         tpm_engine_destroy(&esys);
     } else if (cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL && tpm_engine_sysfs_present()) {
         status->tpm_present = true;
@@ -1169,11 +1388,53 @@ bool tpm_pin_get_user_status(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_sta
                  "Active (AES-128-CFB parameter transit encryption)");
     }
 
+    if (!have_live_pcr7 && cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
+        have_live_pcr7 = tpm_engine_read_pcr7_sysfs(live_pcr7);
+    }
+
     if (!status->pcr7_checked && cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
         bool sysfs_pop = false;
         if (tpm_engine_is_pcr7_populated_sysfs(&sysfs_pop, NULL, 0)) {
             status->pcr7_checked = true;
             status->pcr7_populated = sysfs_pop;
+        }
+    }
+
+    if (have_live_pcr7) {
+        tpm_pin_format_hex32(live_pcr7, status->pcr7_current_hex);
+    }
+
+    if (status->is_enrolled && status->pcr7_bound) {
+        uint8_t sealed_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+        size_t sealed_count = tpm_pin_get_user_pcr7_digests(uid, cfg, sealed_digests, TPM_PIN_MAX_PCR7_DIGESTS);
+        status->pcr7_sealed_count = (sealed_count > 0) ? (uint32_t)sealed_count : 1U;
+
+        if (have_live_pcr7) {
+            if (sealed_count > 0) {
+                bool matched = false;
+                for (size_t i = 0; i < sealed_count; i++) {
+                    if (memcmp(live_pcr7, sealed_digests[i], TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                        matched = true;
+                        break;
+                    }
+                }
+                status->pcr7_match_checked = true;
+                status->pcr7_matches = matched;
+            } else {
+                /* Legacy 12-byte sealed.meta without digest extension: verify against sealed.blob authPolicy if readable */
+                TPM2B_PUBLIC blob_pub;
+                if (read_user_blob_public(uid, cfg, &blob_pub)) {
+                    uint8_t expected_policy[TPM_PIN_PCR7_DIGEST_LEN];
+                    if (tpm_engine_compute_pcr7_auth_policy((const uint8_t (*)[TPM_PIN_PCR7_DIGEST_LEN])&live_pcr7,
+                                                            1, expected_policy)) {
+                        status->pcr7_match_checked = true;
+                        status->pcr7_matches =
+                            (blob_pub.publicArea.authPolicy.size == TPM_PIN_PCR7_DIGEST_LEN &&
+                             memcmp(blob_pub.publicArea.authPolicy.buffer, expected_policy, TPM_PIN_PCR7_DIGEST_LEN) == 0);
+                    }
+                    tpm_pin_zero(&blob_pub, sizeof(blob_pub));
+                }
+            }
         }
     }
 
@@ -1287,8 +1548,14 @@ bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blo
                       (off_t)hdr.tpm_pub_size + (off_t)hdr.enc_payload_size;
     if (hdr.enc_payload_size < magic_len || hdr.enc_payload_size > 4096 ||
         hdr.tpm_priv_size == 0 || hdr.tpm_priv_size > sizeof(TPM2B_PRIVATE) + 64 ||
-        hdr.tpm_pub_size == 0 || hdr.tpm_pub_size > sizeof(TPM2B_PUBLIC) + 64 ||
-        bst.st_size != expected_sz) {
+        hdr.tpm_pub_size == 0 || hdr.tpm_pub_size > sizeof(TPM2B_PUBLIC) + 64) {
+        fclose(f);
+        snprintf(out->detail, sizeof(out->detail),
+                 "Sealed blob header contains out-of-range sizes.");
+        return false;
+    }
+
+    if ((hdr.flags & FLAG_PCR7_MULTI) == 0 && bst.st_size != expected_sz) {
         fclose(f);
         snprintf(out->detail, sizeof(out->detail),
                  "Sealed blob size mismatch or truncated payload (got %lld bytes, expected %lld).",
@@ -1305,6 +1572,34 @@ bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blo
         fclose(f);
         snprintf(out->detail, sizeof(out->detail), "Truncated TPM object inside sealed.blob.");
         return false;
+    }
+
+    uint8_t multi_pcr7[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    size_t multi_pcr7_count = 0;
+    if ((hdr.flags & FLAG_PCR7_MULTI) != 0) {
+        tpm_sealed_blob_pcr7_hdr_t bhdr;
+        if (fseek(f, (long)hdr.enc_payload_size, SEEK_CUR) != 0 ||
+            fread(&bhdr, sizeof(bhdr), 1, f) != 1 ||
+            bhdr.count < 2 || bhdr.count > TPM_PIN_MAX_PCR7_DIGESTS ||
+            bhdr.reserved[0] != 0 || bhdr.reserved[1] != 0 || bhdr.reserved[2] != 0) {
+            tpm_pin_zero(priv_buf, sizeof(priv_buf));
+            tpm_pin_zero(pub_buf, sizeof(pub_buf));
+            fclose(f);
+            snprintf(out->detail, sizeof(out->detail), "Corrupted multi-PCR7 header inside sealed.blob.");
+            return false;
+        }
+        off_t multi_expected = expected_sz + (off_t)sizeof(bhdr) + (off_t)bhdr.count * TPM_PIN_PCR7_DIGEST_LEN;
+        if (bst.st_size != multi_expected ||
+            fread(multi_pcr7, TPM_PIN_PCR7_DIGEST_LEN, bhdr.count, f) != bhdr.count) {
+            tpm_pin_zero(priv_buf, sizeof(priv_buf));
+            tpm_pin_zero(pub_buf, sizeof(pub_buf));
+            fclose(f);
+            snprintf(out->detail, sizeof(out->detail),
+                     "Multi-PCR7 sealed blob size mismatch (got %lld bytes, expected %lld).",
+                     (long long)bst.st_size, (long long)multi_expected);
+            return false;
+        }
+        multi_pcr7_count = bhdr.count;
     }
     fclose(f);
 
@@ -1325,7 +1620,22 @@ bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blo
         snprintf(out->detail, sizeof(out->detail), "Failed to unmarshal TPM2B objects from sealed.blob.");
         return false;
     }
+
+    if (multi_pcr7_count >= 2) {
+        uint8_t expected_policy[TPM_PIN_PCR7_DIGEST_LEN];
+        if (!tpm_engine_compute_pcr7_auth_policy(multi_pcr7, multi_pcr7_count, expected_policy) ||
+            pub.publicArea.authPolicy.size != TPM_PIN_PCR7_DIGEST_LEN ||
+            memcmp(pub.publicArea.authPolicy.buffer, expected_policy, TPM_PIN_PCR7_DIGEST_LEN) != 0) {
+            tpm_pin_zero(&priv, sizeof(priv));
+            tpm_pin_zero(&pub, sizeof(pub));
+            snprintf(out->detail, sizeof(out->detail), "Multi-PCR7 digest list does not match TPM public authPolicy.");
+            return false;
+        }
+    }
     out->blob_format_ok = true;
+
+    uint8_t live_pcr7[TPM_PIN_PCR7_DIGEST_LEN];
+    bool have_live_pcr7 = false;
 
     ESYS_CONTEXT *esys = NULL;
     TSS2_RC rc = tpm_engine_init(cfg->tcti_name, &esys);
@@ -1334,7 +1644,38 @@ bool tpm_pin_audit_user_blob(uid_t uid, const tpm_pin_config_t *cfg, tpm_pin_blo
         rc = tpm_engine_probe_load_blob(esys, &priv, &pub, &out->srk_persistent);
         out->tpm_load_rc = (uint32_t)rc;
         out->tpm_load_ok = (rc == TSS2_RC_SUCCESS);
+        have_live_pcr7 = tpm_engine_read_pcr7(esys, live_pcr7);
         tpm_engine_destroy(&esys);
+    }
+
+    if (!have_live_pcr7 && cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
+        have_live_pcr7 = tpm_engine_read_pcr7_sysfs(live_pcr7);
+    }
+
+    if ((hdr.flags & FLAG_PCR7_BOUND) != 0) {
+        out->pcr7_sealed_count = (multi_pcr7_count >= 2) ? (uint32_t)multi_pcr7_count : 1U;
+        if (have_live_pcr7) {
+            if (multi_pcr7_count >= 2) {
+                bool matched = false;
+                for (size_t i = 0; i < multi_pcr7_count; i++) {
+                    if (memcmp(live_pcr7, multi_pcr7[i], TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+                        matched = true;
+                        break;
+                    }
+                }
+                out->pcr7_policy_checked = true;
+                out->pcr7_policy_matches = matched;
+            } else {
+                uint8_t expected_policy[TPM_PIN_PCR7_DIGEST_LEN];
+                if (tpm_engine_compute_pcr7_auth_policy((const uint8_t (*)[TPM_PIN_PCR7_DIGEST_LEN])&live_pcr7,
+                                                        1, expected_policy)) {
+                    out->pcr7_policy_checked = true;
+                    out->pcr7_policy_matches =
+                        (pub.publicArea.authPolicy.size == TPM_PIN_PCR7_DIGEST_LEN &&
+                         memcmp(pub.publicArea.authPolicy.buffer, expected_policy, TPM_PIN_PCR7_DIGEST_LEN) == 0);
+                }
+            }
+        }
     }
 
     tpm_pin_zero(&priv, sizeof(priv));

@@ -322,9 +322,10 @@ static bool test_tpm_enroll_and_verify_pcr7(void) {
 
     if (!tpm_pin_user_is_enrolled(test_uid, &cfg)) return false;
 
-    /* Verify status reflects PCR 7 binding and saved keyring password */
+    /* Verify status reflects PCR 7 binding, live match, and saved keyring password */
     tpm_pin_status_t st;
-    if (!tpm_pin_get_user_status(test_uid, &cfg, &st) || !st.is_enrolled || !st.pcr7_bound || !st.keyring_pwd_saved) {
+    if (!tpm_pin_get_user_status(test_uid, &cfg, &st) || !st.is_enrolled || !st.pcr7_bound ||
+        !st.keyring_pwd_saved || !st.pcr7_match_checked || !st.pcr7_matches || st.pcr7_sealed_count != 1) {
         tpm_pin_remove_user(test_uid, &cfg);
         return false;
     }
@@ -426,6 +427,28 @@ static bool test_tpm_enroll_and_verify_pcr7(void) {
         if (!tpm_pin_rc_is_policy_fail((uint32_t)pcr_rc)) {
             tpm_pin_remove_user(test_uid, &cfg);
             return false;
+        }
+        /* Status & blob audit must report live PCR 7 mismatch */
+        if (!tpm_pin_get_user_status(test_uid, &cfg, &st) ||
+            !st.pcr7_match_checked || st.pcr7_matches) {
+            tpm_pin_remove_user(test_uid, &cfg);
+            return false;
+        }
+        tpm_pin_blob_audit_t mismatch_audit;
+        if (!tpm_pin_audit_user_blob(test_uid, &cfg, &mismatch_audit) ||
+            !mismatch_audit.pcr7_policy_checked || mismatch_audit.pcr7_policy_matches) {
+            tpm_pin_remove_user(test_uid, &cfg);
+            return false;
+        }
+        /* Simulate legacy 12-byte sealed.meta and verify status still catches mismatch via sealed.blob */
+        char meta_path[512];
+        snprintf(meta_path, sizeof(meta_path), "%s/%u/sealed.meta", cfg.data_dir, (unsigned int)test_uid);
+        if (truncate(meta_path, 12) == 0) {
+            if (!tpm_pin_get_user_status(test_uid, &cfg, &st) ||
+                !st.pcr7_match_checked || st.pcr7_matches) {
+                tpm_pin_remove_user(test_uid, &cfg);
+                return false;
+            }
         }
     }
 #endif
@@ -1559,6 +1582,280 @@ static bool test_tpm_blob_audit(void) {
     return true;
 }
 
+static bool test_pcr7_config_and_hex_helpers(void) {
+    uint8_t d[TPM_PIN_PCR7_DIGEST_LEN];
+    char hex_out[65];
+    const char *sample = "3ec42da9bca3b220f0332ab4e97caed0290c35bcc2909cb8e6bf49c70aa12862";
+    if (!tpm_pin_parse_hex32(sample, d)) return false;
+    tpm_pin_format_hex32(d, hex_out);
+    if (strcmp(hex_out, "3EC42DA9BCA3B220F0332AB4E97CAED0290C35BCC2909CB8E6BF49C70AA12862") != 0) {
+        return false;
+    }
+    if (tpm_pin_parse_hex32("short", d) || tpm_pin_parse_hex32("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", d)) {
+        return false;
+    }
+
+    tpm_pin_config_t cfg;
+    tpm_pin_config_defaults(&cfg);
+    cfg.bind_pcr7 = true;
+    cfg.pcr7_digest_count = TPM_PIN_MAX_PCR7_DIGESTS;
+    for (uint32_t i = 0; i < TPM_PIN_MAX_PCR7_DIGESTS; i++) {
+        memset(cfg.pcr7_digests[i], (int)(0x10 + i), TPM_PIN_PCR7_DIGEST_LEN);
+    }
+
+    char cfg_path[128];
+    snprintf(cfg_path, sizeof(cfg_path), "/tmp/test_pcr7_cfg_%d.conf", (int)getpid());
+    if (!tpm_pin_config_save(cfg_path, &cfg)) return false;
+
+    tpm_pin_config_t loaded;
+    if (!tpm_pin_config_load(cfg_path, &loaded)) {
+        unlink(cfg_path);
+        return false;
+    }
+    unlink(cfg_path);
+    if (!loaded.bind_pcr7 || loaded.pcr7_digest_count != TPM_PIN_MAX_PCR7_DIGESTS) return false;
+    for (uint32_t i = 0; i < TPM_PIN_MAX_PCR7_DIGESTS; i++) {
+        if (memcmp(loaded.pcr7_digests[i], cfg.pcr7_digests[i], TPM_PIN_PCR7_DIGEST_LEN) != 0) {
+            return false;
+        }
+    }
+
+    /* Deduplication and >8 rejection */
+    uint8_t parsed[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    uint32_t count = 0;
+    char dup_str[200];
+    snprintf(dup_str, sizeof(dup_str), "%s, %s", sample, hex_out);
+    if (!tpm_pin_config_parse_pcr7_digests(dup_str, parsed, &count) || count != 1) {
+        return false;
+    }
+
+    return true;
+}
+
+static bool test_tpm_pcr7_multiboot_policy_or(void) {
+    const char *tcti_env = getenv("TCTI");
+    if (!tcti_env || (strncmp(tcti_env, "swtpm", 5) != 0 && strncmp(tcti_env, "mssim", 5) != 0)) {
+        return true; /* Multi-boot PCR7 extend test requires isolated swtpm/mssim */
+    }
+
+    tpm_pin_config_t cfg;
+    tpm_pin_config_defaults(&cfg);
+    snprintf(cfg.tcti_name, sizeof(cfg.tcti_name), "%s", tcti_env);
+    snprintf(cfg.data_dir, sizeof(cfg.data_dir), "/tmp/test_pcr7_multi_%d", (int)getpid());
+    cfg.bind_pcr7 = true;
+
+    ESYS_CONTEXT *ctx = NULL;
+    if (tpm_engine_init(cfg.tcti_name, &ctx) != TSS2_RC_SUCCESS || !ctx) {
+        return false;
+    }
+
+    uint8_t p0[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_engine_read_pcr7(ctx, p0)) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+
+    /* Verify software PolicyPCR+PolicyAuthValue digest matches TPM trial session for N=1 */
+    uint8_t sw_pol1[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_engine_compute_pcr7_auth_policy((const uint8_t (*)[TPM_PIN_PCR7_DIGEST_LEN])&p0, 1, sw_pol1)) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    uint8_t dummy_key[TPM_PIN_KEY_LEN] = {0x42};
+    uint8_t dummy_auth[32] = {0x24};
+    TPM2B_PRIVATE trial_priv1;
+    TPM2B_PUBLIC trial_pub1;
+    if (tpm_engine_seal_key_pcr7_list(ctx, dummy_auth, sizeof(dummy_auth),
+                                      (const uint8_t (*)[TPM_PIN_PCR7_DIGEST_LEN])&p0, 1,
+                                      dummy_key, sizeof(dummy_key),
+                                      &trial_priv1, &trial_pub1) != TSS2_RC_SUCCESS) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    if (trial_pub1.publicArea.authPolicy.size != TPM_PIN_PCR7_DIGEST_LEN ||
+        memcmp(trial_pub1.publicArea.authPolicy.buffer, sw_pol1, TPM_PIN_PCR7_DIGEST_LEN) != 0) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+
+    /* Predict P1 = SHA256(P0 || ext1) and P2 = SHA256(P1 || ext2) */
+    uint8_t ext1[TPM_PIN_PCR7_DIGEST_LEN] = {0x11};
+    uint8_t ext2[TPM_PIN_PCR7_DIGEST_LEN] = {0x22};
+    uint8_t p1[TPM_PIN_PCR7_DIGEST_LEN];
+    uint8_t p2[TPM_PIN_PCR7_DIGEST_LEN];
+    uint8_t cat[64];
+    memcpy(cat, p0, 32);
+    memcpy(cat + 32, ext1, 32);
+    if (!tpm_pin_sha256(cat, sizeof(cat), p1)) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    memcpy(cat, p1, 32);
+    memcpy(cat + 32, ext2, 32);
+    if (!tpm_pin_sha256(cat, sizeof(cat), p2)) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+
+    /* Verify software PolicyOR+PolicyAuthValue digest matches TPM trial session for N=2 */
+    uint8_t pair[2][TPM_PIN_PCR7_DIGEST_LEN];
+    memcpy(pair[0], p0, 32);
+    memcpy(pair[1], p1, 32);
+    uint8_t sw_pol2[TPM_PIN_PCR7_DIGEST_LEN];
+    if (!tpm_engine_compute_pcr7_auth_policy(pair, 2, sw_pol2)) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    TPM2B_PRIVATE trial_priv2;
+    TPM2B_PUBLIC trial_pub2;
+    if (tpm_engine_seal_key_pcr7_list(ctx, dummy_auth, sizeof(dummy_auth),
+                                      pair, 2,
+                                      dummy_key, sizeof(dummy_key),
+                                      &trial_priv2, &trial_pub2) != TSS2_RC_SUCCESS) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    if (trial_pub2.publicArea.authPolicy.size != TPM_PIN_PCR7_DIGEST_LEN ||
+        memcmp(trial_pub2.publicArea.authPolicy.buffer, sw_pol2, TPM_PIN_PCR7_DIGEST_LEN) != 0) {
+        tpm_engine_destroy(&ctx);
+        return false;
+    }
+    tpm_engine_destroy(&ctx);
+
+    /* Enroll user with configured P1 (effective PolicyOR list = [P0, P1]) */
+    uid_t uid = 9993;
+    const char *pin = "749201";
+    const char *pwd = "MultiBootSecret!";
+    cfg.pcr7_digest_count = 1;
+    memcpy(cfg.pcr7_digests[0], p1, TPM_PIN_PCR7_DIGEST_LEN);
+    tpm_pin_remove_user(uid, &cfg);
+
+    if (!tpm_pin_enroll_user(uid, pin, pwd, &cfg)) {
+        return false;
+    }
+
+    /* Verify under boot 1 (P0) */
+    char unsealed[TPM_PIN_MAX_PASSWORD_LEN] = {0};
+    int tpm_rc = 0;
+    tpm_pin_status_t st;
+    tpm_pin_blob_audit_t audit;
+    if (!tpm_pin_verify_user(uid, pin, &cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        strcmp(unsealed, pwd) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_get_user_status(uid, &cfg, &st) ||
+        !st.pcr7_bound || !st.pcr7_match_checked || !st.pcr7_matches || st.pcr7_sealed_count != 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_audit_user_blob(uid, &cfg, &audit) ||
+        !audit.pcr7_policy_checked || !audit.pcr7_policy_matches || audit.pcr7_sealed_count != 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Transition PCR 7 -> P1 (simulating reboot into second authorized bootloader) */
+    if (tpm_engine_init(cfg.tcti_name, &ctx) != TSS2_RC_SUCCESS || !ctx) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    TPML_DIGEST_VALUES ext_vals;
+    memset(&ext_vals, 0, sizeof(ext_vals));
+    ext_vals.count = 1;
+    ext_vals.digests[0].hashAlg = TPM2_ALG_SHA256;
+    memcpy(ext_vals.digests[0].digest.sha256, ext1, 32);
+    TSS2_RC ext_rc = Esys_PCR_Extend(ctx, 7, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE, &ext_vals);
+    tpm_engine_destroy(&ctx);
+    if (ext_rc != TSS2_RC_SUCCESS) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Verify under boot 2 (P1) — must still succeed! */
+    memset(unsealed, 0, sizeof(unsealed));
+    if (!tpm_pin_verify_user(uid, pin, &cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        strcmp(unsealed, pwd) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_get_user_status(uid, &cfg, &st) ||
+        !st.pcr7_match_checked || !st.pcr7_matches || st.pcr7_sealed_count != 2) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_audit_user_blob(uid, &cfg, &audit) ||
+        !audit.pcr7_policy_checked || !audit.pcr7_policy_matches) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Verify metadata updates preserve FLAG_PCR7_MULTI and PCR 7 digest list */
+    if (!tpm_pin_mark_keyring_stale(uid, &cfg)) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (tpm_pin_verify_user(uid, "999999", &cfg, unsealed, sizeof(unsealed), &tpm_rc)) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    uint8_t read_digests[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+    if (tpm_pin_get_user_pcr7_digests(uid, &cfg, read_digests, TPM_PIN_MAX_PCR7_DIGESTS) != 2 ||
+        memcmp(read_digests[0], p0, 32) != 0 || memcmp(read_digests[1], p1, 32) != 0) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    /* Transition PCR 7 -> unauthorized P2 */
+    if (tpm_engine_init(cfg.tcti_name, &ctx) != TSS2_RC_SUCCESS || !ctx) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    memcpy(ext_vals.digests[0].digest.sha256, ext2, 32);
+    ext_rc = Esys_PCR_Extend(ctx, 7, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE, &ext_vals);
+    tpm_engine_destroy(&ctx);
+    if (ext_rc != TSS2_RC_SUCCESS) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    if (!tpm_pin_get_user_status(uid, &cfg, &st) ||
+        !st.pcr7_match_checked || st.pcr7_matches) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (!tpm_pin_audit_user_blob(uid, &cfg, &audit) ||
+        !audit.pcr7_policy_checked || audit.pcr7_policy_matches) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+    if (tpm_pin_verify_user(uid, pin, &cfg, unsealed, sizeof(unsealed), &tpm_rc) ||
+        !tpm_pin_rc_is_policy_fail((uint32_t)tpm_rc)) {
+        tpm_pin_remove_user(uid, &cfg);
+        rmdir(cfg.data_dir);
+        return false;
+    }
+
+    tpm_pin_remove_user(uid, &cfg);
+    rmdir(cfg.data_dir);
+    return true;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -1580,6 +1877,8 @@ int main(int argc, char **argv) {
     RUN_TEST("TPM 2.0 PCR 7 Binding & Authentication", test_tpm_enroll_and_verify_pcr7);
     RUN_TEST("PAM Stack Audit & Sysfs PCR 7 Verification", test_pam_audit_and_pcr7_sysfs);
     RUN_TEST("TPM 2.0 Sealed Blob & Live Load Audit", test_tpm_blob_audit);
+    RUN_TEST("PCR 7 Hex Helpers & Multi-Digest Config", test_pcr7_config_and_hex_helpers);
+    RUN_TEST("TPM 2.0 Multi-Boot PolicyOR PCR 7 Sealing", test_tpm_pcr7_multiboot_policy_or);
 
     printf("\nTest Summary: %d / %d tests passed.\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;

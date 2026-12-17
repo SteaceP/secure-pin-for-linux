@@ -183,6 +183,14 @@ TSS2_RC Esys_PolicyPCR(
     TPM2B_DIGEST const *pcrDigest,
     TPML_PCR_SELECTION const *pcrs);
 
+TSS2_RC Esys_PolicyOR(
+    ESYS_CONTEXT *esysContext,
+    ESYS_TR policySession,
+    ESYS_TR shandle1,
+    ESYS_TR shandle2,
+    ESYS_TR shandle3,
+    TPML_DIGEST const *pHashList);
+
 TSS2_RC Esys_PolicyAuthValue(
     ESYS_CONTEXT *esysContext,
     ESYS_TR policySession,

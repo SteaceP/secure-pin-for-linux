@@ -58,7 +58,7 @@ expected_help_keys = {
     "grp_pam", "sw_pam", "grp_cosmic", "sw_cosmic_applet",
     "grp_users", "row_users_ctrl",
     "grp_policy", "sw_digits", "sw_simple", "spin_min", "spin_max",
-    "grp_tpm", "sw_pcr", "row_da", "spin_da_tries", "spin_da_recovery", "spin_da_lockout", "row_da_apply",
+    "grp_tpm", "sw_pcr", "row_pcr7_boots", "row_da", "spin_da_tries", "spin_da_recovery", "spin_da_lockout", "row_da_apply",
     "grp_diag_ctrl",
     "dlg_owner_auth", "dlg_login_pwd", "dlg_new_pin", "dlg_lockout_auth",
 }
