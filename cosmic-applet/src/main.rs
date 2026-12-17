@@ -199,7 +199,7 @@ impl cosmic::Application for SecurePinApplet {
             if self.snapshot.pcr7_mismatch {
                 content = content.push(
                     menu_button(text::body("Fix PCR 7 Mismatch").width(Length::Fill))
-                        .on_press(Message::OpenSettings(Some("--diagnostics"))),
+                        .on_press(Message::OpenSettings(Some("--pcr7"))),
                 );
             }
             if self.snapshot.keyring_stale {

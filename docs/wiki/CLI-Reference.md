@@ -9,7 +9,7 @@ Full manual pages are installed locally (`man tpm-pin-ctl`, `man tpm-pin-setting
 | Command | Root? | Description |
 | :--- | :--- | :--- |
 | `tpm-pin-ctl status [--json] [--user <user>]` | Optional | Hardware, enrollment, PCR 7, keyring, PAM, scopes, and DA state |
-| `tpm-pin-ctl enroll [--user <user>] [--owner-auth-stdin]` | Yes | Seal a new master key and PIN (and login password if keyring unlock is on) |
+| `tpm-pin-ctl enroll [--user <user>] [--authorize-pcr7] [--owner-auth-stdin]` | Yes | Seal a new master key and PIN (and login password if keyring unlock is on); `--authorize-pcr7` keeps prior boot PCR 7 profile(s) |
 | `tpm-pin-ctl change-pin [--user <user>] [--owner-auth-stdin]` | Yes | Verify current PIN and rotate to a new PIN (preserves sealed keyring password) |
 | `tpm-pin-ctl sync-keyring [--user <user>] [--owner-auth-stdin]` | Yes | Verify PIN + new login password after a `passwd` change and re-seal |
 | `tpm-pin-ctl verify [--user <user>]` | If `/dev/tpmrm0` root-only | Live TPM PIN unseal verification test |
@@ -29,7 +29,7 @@ Full manual pages are installed locally (`man tpm-pin-ctl`, `man tpm-pin-setting
 ## tpm-pin-settings Options
 
 ```text
-tpm-pin-settings [--diagnostics] [--verify] [--sync-keyring] [--setup] [-V|--version] [-h|--help]
+tpm-pin-settings [--diagnostics] [--verify] [--sync-keyring] [--setup] [--pcr7] [-V|--version] [-h|--help]
 ```
 
 Keyboard shortcuts inside the app:

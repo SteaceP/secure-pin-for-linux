@@ -31,13 +31,19 @@ integration state, configured PIN/scope policies, and live TPM Dictionary
 Attack (DA) counters. Running as root reads live hardware DA counters and
 hierarchy auth flags; unprivileged callers read metadata safely.
 .TP
-.B enroll [\-\-user \fIusername\fP] [\-\-owner\-auth\-stdin]
+.B enroll [\-\-user \fIusername\fP] [\-\-authorize\-pcr7] [\-\-owner\-auth\-stdin]
 Enroll or re-enroll a TPM-backed PIN for the target user (requires root).
 When
 .I enable_keyring_unlock
 is true, prompts securely for the user's current login password, verifies it
 against local shadow credentials (when available), and seals it with
 AES-256-GCM under the TPM-protected master key. Pass
+.B \-\-authorize\-pcr7
+to preserve previously sealed Secure Boot PCR 7 boot profile(s) alongside the
+active boot in
+.I pcr7_digests
+and re-seal in a single step (interactive TTY enrollments also prompt to keep
+previous profiles when a PCR 7 mismatch is detected). Pass
 .B \-\-owner\-auth\-stdin
 if the TPM Owner hierarchy has a password set.
 .TP
@@ -157,6 +163,10 @@ Emit structured JSON output (supported by \fBstatus\fP, \fBlist\fP,
 .B \-\-strict
 For \fBdoctor\fP, exit with status \fB1\fP if any check emits \fBwarn\fP in
 addition to \fBfail\fP, suitable for automated CI or boot health verification.
+.TP
+.B \-\-authorize\-pcr7
+For \fBenroll\fP, add the current boot's SHA-256 PCR 7 digest while preserving
+previously sealed boot profile(s) in \fIpcr7_digests\fP and re-seal in one step.
 .TP
 .B \-\-owner\-auth\-stdin
 Read the TPM Owner hierarchy password on the first line of standard input

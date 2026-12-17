@@ -29,7 +29,11 @@ _tpm_pin_ctl_completions() {
             COMPREPLY=( $(compgen -W "--json --strict --user" -- "$cur") )
             return 0
             ;;
-        enroll|change-pin|sync-keyring)
+        enroll)
+            COMPREPLY=( $(compgen -W "--user --pin --password --authorize-pcr7 --owner-auth --owner-auth-stdin" -- "$cur") )
+            return 0
+            ;;
+        change-pin|sync-keyring)
             COMPREPLY=( $(compgen -W "--user --pin --password --owner-auth --owner-auth-stdin" -- "$cur") )
             return 0
             ;;

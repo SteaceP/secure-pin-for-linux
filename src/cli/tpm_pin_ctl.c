@@ -418,11 +418,81 @@ static void maybe_prompt_lockout_auth(uid_t uid, const tpm_pin_config_t *cfg, ch
     }
 }
 
+static bool prepare_pcr7_add_to_config(uid_t uid,
+                                       tpm_pin_config_t *cfg,
+                                       const uint8_t *explicit_digest,
+                                       uint8_t out_digest[TPM_PIN_PCR7_DIGEST_LEN],
+                                       bool *out_already_present,
+                                       char *err_buf,
+                                       size_t err_sz) {
+    if (!cfg) return false;
+    if (out_already_present) *out_already_present = false;
+    if (err_buf && err_sz > 0) err_buf[0] = '\0';
+
+    uint8_t new_digest[TPM_PIN_PCR7_DIGEST_LEN];
+    bool have_digest = false;
+    if (explicit_digest) {
+        memcpy(new_digest, explicit_digest, TPM_PIN_PCR7_DIGEST_LEN);
+        have_digest = true;
+    } else {
+        ESYS_CONTEXT *ctx = NULL;
+        if (tpm_engine_init(cfg->tcti_name, &ctx) == TSS2_RC_SUCCESS && ctx) {
+            have_digest = tpm_engine_read_pcr7(ctx, new_digest);
+            tpm_engine_destroy(&ctx);
+        }
+        if (!have_digest && cfg->tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
+            have_digest = tpm_engine_read_pcr7_sysfs(new_digest);
+        }
+        if (!have_digest) {
+            if (err_buf && err_sz > 0) {
+                snprintf(err_buf, err_sz, "Failed to read current SHA-256 PCR 7 digest from TPM or sysfs.");
+            }
+            return false;
+        }
+    }
+
+    if (out_digest) {
+        memcpy(out_digest, new_digest, TPM_PIN_PCR7_DIGEST_LEN);
+    }
+
+    /* Seed from existing sealed digests if config list was empty so prior boot stays authorized */
+    if (cfg->pcr7_digest_count == 0) {
+        uint8_t existing[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+        size_t ex_count = tpm_pin_get_user_pcr7_digests(uid, cfg, existing, TPM_PIN_MAX_PCR7_DIGESTS);
+        for (size_t i = 0; i < ex_count && cfg->pcr7_digest_count < TPM_PIN_MAX_PCR7_DIGESTS; i++) {
+            memcpy(cfg->pcr7_digests[cfg->pcr7_digest_count++], existing[i], TPM_PIN_PCR7_DIGEST_LEN);
+        }
+    }
+
+    bool already = false;
+    for (uint32_t i = 0; i < cfg->pcr7_digest_count; i++) {
+        if (memcmp(cfg->pcr7_digests[i], new_digest, TPM_PIN_PCR7_DIGEST_LEN) == 0) {
+            already = true;
+            break;
+        }
+    }
+
+    if (out_already_present) *out_already_present = already;
+    if (!already) {
+        if (cfg->pcr7_digest_count >= TPM_PIN_MAX_PCR7_DIGESTS) {
+            if (err_buf && err_sz > 0) {
+                snprintf(err_buf, err_sz,
+                         "Maximum of %u authorized PCR 7 boot profiles already configured.",
+                         TPM_PIN_MAX_PCR7_DIGESTS);
+            }
+            return false;
+        }
+        memcpy(cfg->pcr7_digests[cfg->pcr7_digest_count++], new_digest, TPM_PIN_PCR7_DIGEST_LEN);
+    }
+    cfg->bind_pcr7 = true;
+    return true;
+}
+
 static void print_usage(const char *prog) {
     printf("Secure PIN for Linux %s (TPM 2.0 Windows Hello–Style PIN)\n\n", TPM_PIN_APP_VERSION);
     printf("Usage:\n");
     printf("  %s status [--json] [--user <username>]\n", prog);
-    printf("  %s enroll [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
+    printf("  %s enroll [--user <username>] [--authorize-pcr7] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
     printf("  %s change-pin [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
     printf("  %s sync-keyring [--user <username>] [--owner-auth <pass> | --owner-auth-stdin]\n", prog);
     printf("  %s verify [--user <username>]\n", prog);
@@ -474,6 +544,7 @@ int main(int argc, char **argv) {
     bool json_output = false;
     bool opt_strict = false;
     bool opt_uninstall = false;
+    bool opt_authorize_pcr7 = false;
     const char *arg_max_tries = NULL;
     const char *arg_recovery_sec = NULL;
     const char *arg_lockout_recovery = NULL;
@@ -488,6 +559,8 @@ int main(int argc, char **argv) {
             opt_strict = true;
         } else if (strcmp(argv[i], "--uninstall") == 0) {
             opt_uninstall = true;
+        } else if (strcmp(argv[i], "--authorize-pcr7") == 0 || strcmp(argv[i], "--keep-pcr7") == 0) {
+            opt_authorize_pcr7 = true;
         } else if (strcmp(argv[i], "--user") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Error: --user requires a username argument.\n");
@@ -807,6 +880,40 @@ int main(int argc, char **argv) {
             }
         }
 
+        tpm_pin_config_t enroll_cfg = cfg;
+        bool should_save_pcr7_cfg = false;
+        if (opt_authorize_pcr7) {
+            char pcr7_err[256] = {0};
+            if (!prepare_pcr7_add_to_config(uid, &enroll_cfg, NULL, NULL, NULL, pcr7_err, sizeof(pcr7_err))) {
+                fprintf(stderr, "Error: %s\n", pcr7_err[0] ? pcr7_err : "Failed to authorize current boot PCR 7 profile.");
+                goto cleanup;
+            }
+            should_save_pcr7_cfg = true;
+        } else if (cfg.bind_pcr7 && status.is_enrolled && status.pcr7_bound &&
+                   status.pcr7_match_checked && !status.pcr7_matches &&
+                   isatty(STDIN_FILENO)) {
+            uint8_t existing_pcr7[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
+            size_t existing_cnt = tpm_pin_get_user_pcr7_digests(uid, &cfg, existing_pcr7, TPM_PIN_MAX_PCR7_DIGESTS);
+            if (existing_cnt > 0 || cfg.pcr7_digest_count > 0) {
+                printf("Current boot PCR 7 differs from your previously sealed boot profile.\n");
+                printf("Keep previous boot profile(s) alongside this boot? [Y/n]: ");
+                fflush(stdout);
+                char ans[32] = {0};
+                if (fgets(ans, sizeof(ans), stdin)) {
+                    char *p = ans;
+                    while (*p == ' ' || *p == '\t') p++;
+                    if (*p != 'n' && *p != 'N') {
+                        char pcr7_err[256] = {0};
+                        if (!prepare_pcr7_add_to_config(uid, &enroll_cfg, NULL, NULL, NULL, pcr7_err, sizeof(pcr7_err))) {
+                            fprintf(stderr, "Error: %s\n", pcr7_err[0] ? pcr7_err : "Failed to preserve PCR 7 profile.");
+                            goto cleanup;
+                        }
+                        should_save_pcr7_cfg = true;
+                    }
+                }
+            }
+        }
+
         char *pin = NULL;
         char *pwd = NULL;
 
@@ -875,7 +982,7 @@ int main(int argc, char **argv) {
         }
 
         printf("Sealing PIN into TPM 2.0...\n");
-        bool ok = tpm_pin_enroll_user(uid, pin, pwd, &cfg);
+        bool ok = tpm_pin_enroll_user(uid, pin, pwd, &enroll_cfg);
 
         tpm_pin_zero(pin, strlen(pin));
         free(pin);
@@ -885,7 +992,15 @@ int main(int argc, char **argv) {
         }
 
         if (ok) {
+            if (should_save_pcr7_cfg) {
+                if (!tpm_pin_config_save(NULL, &enroll_cfg)) {
+                    fprintf(stderr, "Warning: PIN enrolled in TPM, but failed to update pcr7_digests in configuration file.\n");
+                }
+            }
             printf("Success: PIN successfully enrolled and bound to TPM 2.0!\n");
+            if (enroll_cfg.bind_pcr7 && enroll_cfg.pcr7_digest_count >= 2) {
+                printf("Authorized %u PCR 7 boot profiles in TPM PolicyOR.\n", enroll_cfg.pcr7_digest_count);
+            }
             exit_code = 0;
         } else {
             fprintf(stderr, "Error: Failed to enroll PIN into TPM 2.0.\n");
@@ -1988,59 +2103,26 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Error: Root privileges required. Run with sudo or pkexec.\n");
                 goto cleanup;
             }
-            uint8_t new_digest[TPM_PIN_PCR7_DIGEST_LEN];
-            bool have_digest = false;
+            uint8_t explicit_digest[TPM_PIN_PCR7_DIGEST_LEN];
+            const uint8_t *explicit_ptr = NULL;
             if (arg_digest) {
-                if (!tpm_pin_parse_hex32(arg_digest, new_digest)) {
+                if (!tpm_pin_parse_hex32(arg_digest, explicit_digest)) {
                     fprintf(stderr, "Error: --digest must be a 64-character hexadecimal SHA-256 PCR 7 digest.\n");
                     goto cleanup;
                 }
-                have_digest = true;
-            } else {
-                ESYS_CONTEXT *ctx = NULL;
-                if (tpm_engine_init(cfg.tcti_name, &ctx) == TSS2_RC_SUCCESS && ctx) {
-                    have_digest = tpm_engine_read_pcr7(ctx, new_digest);
-                    tpm_engine_destroy(&ctx);
-                }
-                if (!have_digest && cfg.tcti_name[0] == '\0' && secure_getenv("TCTI") == NULL) {
-                    have_digest = tpm_engine_read_pcr7_sysfs(new_digest);
-                }
-                if (!have_digest) {
-                    fprintf(stderr, "Error: Failed to read current SHA-256 PCR 7 digest from TPM or sysfs.\n");
-                    goto cleanup;
-                }
+                explicit_ptr = explicit_digest;
             }
 
-            /* Seed from existing sealed digests if config list was empty so prior boot stays authorized */
-            if (cfg.pcr7_digest_count == 0) {
-                uint8_t existing[TPM_PIN_MAX_PCR7_DIGESTS][TPM_PIN_PCR7_DIGEST_LEN];
-                size_t ex_count = tpm_pin_get_user_pcr7_digests(uid, &cfg, existing, TPM_PIN_MAX_PCR7_DIGESTS);
-                for (size_t i = 0; i < ex_count && cfg.pcr7_digest_count < TPM_PIN_MAX_PCR7_DIGESTS; i++) {
-                    memcpy(cfg.pcr7_digests[cfg.pcr7_digest_count++], existing[i], TPM_PIN_PCR7_DIGEST_LEN);
-                }
-            }
-
+            uint8_t new_digest[TPM_PIN_PCR7_DIGEST_LEN];
             bool already = false;
-            for (uint32_t i = 0; i < cfg.pcr7_digest_count; i++) {
-                if (memcmp(cfg.pcr7_digests[i], new_digest, TPM_PIN_PCR7_DIGEST_LEN) == 0) {
-                    already = true;
-                    break;
-                }
+            char pcr7_err[256] = {0};
+            if (!prepare_pcr7_add_to_config(uid, &cfg, explicit_ptr, new_digest, &already, pcr7_err, sizeof(pcr7_err))) {
+                fprintf(stderr, "Error: %s\n", pcr7_err[0] ? pcr7_err : "Failed to add PCR 7 profile.");
+                goto cleanup;
             }
 
             char hex[65];
             tpm_pin_format_hex32(new_digest, hex);
-            if (!already) {
-                if (cfg.pcr7_digest_count >= TPM_PIN_MAX_PCR7_DIGESTS) {
-                    fprintf(stderr, "Error: Maximum of %u authorized PCR 7 boot profiles already configured.\n",
-                            TPM_PIN_MAX_PCR7_DIGESTS);
-                    goto cleanup;
-                }
-                memcpy(cfg.pcr7_digests[cfg.pcr7_digest_count++], new_digest, TPM_PIN_PCR7_DIGEST_LEN);
-            }
-            if (!cfg.bind_pcr7) {
-                cfg.bind_pcr7 = true;
-            }
             if (!tpm_pin_config_save(NULL, &cfg)) {
                 fprintf(stderr, "Error: Failed to save configuration.\n");
                 goto cleanup;

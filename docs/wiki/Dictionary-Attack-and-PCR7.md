@@ -23,15 +23,15 @@ When you dual-boot or switch between multiple UEFI boot paths (for example, **Li
 
 Secure PIN supports up to **8 authorized PCR 7 boot profiles** using **`TPM2_PolicyOR`**:
 
-1. Boot into the new boot entry and run:
-   ```bash
-   sudo tpm-pin-ctl pcr7 add
-   sudo tpm-pin-ctl enroll
-   ```
-   (Or click **Authorize Boot** in the **Secure PIN Settings** banner / **Security & TPM** tab.)
-2. `pcr7 add` automatically retains your previously sealed boot digest(s) in `pcr7_digests` inside `/etc/tpm-pin/config.conf` alongside the active boot's PCR 7 digest.
+1. Boot into the new boot entry and either:
+   - Click **Authorize Boot** in **Secure PIN Settings** (top mismatch banner, **PIN Status**, or **Security & TPM**), which authorizes the active boot alongside your existing boot profile(s) and re-seals in a single prompt, or
+   - Run the single-step CLI command:
+     ```bash
+     sudo tpm-pin-ctl enroll --authorize-pcr7
+     ```
+     (Interactive `sudo tpm-pin-ctl enroll` also prompts to keep previous boot profile(s) automatically when a PCR 7 mismatch is detected.)
+2. Use **Manage…** in **Security & TPM** (or `tpm-pin-ctl pcr7 list`, `sudo tpm-pin-ctl pcr7 add --digest <64-hex>`, `remove`, and `clear`) to inspect, copy, add custom digests, or prune retired boot profiles.
 3. Re-sealing builds a `TPM2_PolicyOR` tree covering all listed PCR 7 digests (up to 8) + `PolicyAuthValue`, so PIN authentication continues working seamlessly across every authorized boot entry without weakening Secure Boot binding.
-4. Use `tpm-pin-ctl pcr7 list`, `sudo tpm-pin-ctl pcr7 remove <index|hex>`, or `sudo tpm-pin-ctl pcr7 clear` to inspect or prune authorized boot profiles.
 
 ---
 

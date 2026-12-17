@@ -30,6 +30,7 @@ complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pcr7" -l digest -r -d "6
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "not __fish_seen_subcommand_from enable disable status" -a "enable disable status"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from pam" -n "__fish_seen_subcommand_from disable" -l uninstall -d "Clean uninstall mode"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from enroll change-pin sync-keyring" -l owner-auth -r -d "TPM Owner hierarchy password"
+complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from enroll" -l authorize-pcr7 -d "Keep previous PCR 7 boot profile(s) alongside active boot"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from enroll change-pin sync-keyring" -l owner-auth-stdin -d "Read TPM Owner hierarchy password from stdin"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-reset da-config" -l lockout-auth -r -d "TPM Lockout hierarchy password"
 complete -c tpm-pin-ctl -n "__fish_seen_subcommand_from da-reset da-config" -l lockout-auth-stdin -d "Read TPM Lockout hierarchy password from stdin"

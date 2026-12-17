@@ -294,6 +294,17 @@ def toggle_cosmic_panel_applet(enable, config_root=None, system_root=None):
     return False
 
 
+def _is_valid_sha256_hex(text):
+    return bool(re.fullmatch(r"[0-9a-fA-F]{64}", (text or "").strip()))
+
+
+def _short_digest(hex_str):
+    h = (hex_str or "").strip().upper()
+    if len(h) >= 24:
+        return f"{h[:12]}…{h[-8:]}"
+    return h
+
+
 HELP_TEXTS = {
     "grp_status": (
         _("Authentication Status"),
@@ -455,7 +466,8 @@ HELP_TEXTS = {
     "row_pcr7_boots": (
         _("Authorized Boot Profiles (PCR 7)"),
         _("Authorizes multiple UEFI boot paths (such as Limine + CachyOS EAC systemd-boot) using TPM2_PolicyOR so PCR 7 binding works across up to 8 boot entries.\n\n"
-          "• Clicking Authorize This Boot runs 'tpm-pin-ctl pcr7 add' to record the current boot's PCR 7 digest alongside existing sealed boot(s), then prompts to re-seal your PIN."),
+          "• Clicking Authorize Boot runs a single-step re-enrollment ('enroll --authorize-pcr7') that preserves existing sealed boot profile(s) alongside the active boot.\n"
+          "• Click Manage… to view all active/sealed/configured SHA-256 PCR 7 digests, copy digests, add a custom digest, or remove/clear old profiles."),
         "Dictionary-Attack-and-PCR7#multi-boot-pcr-7-profiles",
     ),
     "row_da": (
@@ -755,6 +767,8 @@ class TpmPinSettingsApp(Adw.Application):
                 GLib.idle_add(lambda: (SyncKeyringDialog(win).present(), False)[1])
             elif "--setup" in args:
                 GLib.idle_add(lambda: (win.on_setup_pin_clicked(None), False)[1])
+            elif "--pcr7" in args:
+                GLib.idle_add(lambda: (Pcr7ProfilesDialog(win).present(), False)[1])
         return 0
 
 
@@ -1196,7 +1210,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
         self.row_pcr7_boots.set_use_markup(False)
         self.row_pcr7_boots.set_title(_("Authorized Boot Profiles (PCR 7)"))
         self.row_pcr7_boots.set_subtitle(_("Checking active boot PCR 7 status..."))
-        self.btn_authorize_pcr7 = Gtk.Button(label=_("Authorize This Boot"))
+        self.btn_manage_pcr7 = Gtk.Button(label=_("Manage…"))
+        self.btn_manage_pcr7.set_valign(Gtk.Align.CENTER)
+        self.btn_manage_pcr7.connect("clicked", self.on_manage_pcr7_clicked)
+        self.row_pcr7_boots.add_suffix(self.btn_manage_pcr7)
+        self.btn_authorize_pcr7 = Gtk.Button(label=_("Authorize Boot"))
         self.btn_authorize_pcr7.set_valign(Gtk.Align.CENTER)
         self.btn_authorize_pcr7.connect("clicked", self.on_authorize_pcr7_clicked)
         self.row_pcr7_boots.add_suffix(self.btn_authorize_pcr7)
@@ -1451,10 +1469,16 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                 self.row_enroll.set_title(_("PIN Status"))
 
             enrolled = self.state.get("is_enrolled", False)
+            pcr7_mismatch = (
+                enrolled
+                and self.state.get("pcr7_bound", False)
+                and self.state.get("pcr7_match_checked", False)
+                and not self.state.get("pcr7_matches", False)
+            )
             if enrolled:
                 details = [_("PIN configured and hardware-bound")]
                 if self.state.get("pcr7_bound", False):
-                    if self.state.get("pcr7_match_checked", False) and not self.state.get("pcr7_matches", False):
+                    if pcr7_mismatch:
                         details.append(_("PCR 7 Mismatch"))
                     elif int(self.state.get("pcr7_sealed_count", 0)) > 1:
                         details.append(_("PCR 7 Bound (%d boots)") % int(self.state.get("pcr7_sealed_count", 1)))
@@ -1466,7 +1490,7 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
                     else:
                         details.append(_("Keyring Auto-Unlock"))
                 self.row_enroll.set_subtitle(" • ".join(details))
-                self.btn_enroll.set_label(_("Change PIN"))
+                self.btn_enroll.set_label(_("Authorize Boot") if pcr7_mismatch else _("Change PIN"))
                 self.btn_test.set_visible(True)
                 self.btn_test.set_sensitive(host_ok and tpm_ok)
                 self.btn_sync_keyring.set_visible(bool(self.state.get("enable_keyring_unlock", True)))
@@ -1534,19 +1558,25 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             pcr7_cfg_n = int(self.state.get("pcr7_config_count", 0))
             if not host_ok or not tpm_ok:
                 self.row_pcr7_boots.set_subtitle(_("TPM 2.0 device unavailable"))
+                self.btn_manage_pcr7.set_sensitive(False)
                 self.btn_authorize_pcr7.set_sensitive(False)
-            elif enrolled and self.state.get("pcr7_bound", False) and self.state.get("pcr7_match_checked", False) and not self.state.get("pcr7_matches", False):
+                self.btn_authorize_pcr7.remove_css_class("suggested-action")
+            elif pcr7_mismatch:
                 self.row_pcr7_boots.set_subtitle(
-                    _("MISMATCH: Current PCR 7 (%s) is not in %d sealed profile(s) — authorize this boot & re-enroll")
+                    _("MISMATCH: Current PCR 7 (%s) is not in %d sealed profile(s) — authorize this boot & re-seal")
                     % (pcr7_prefix, pcr7_sealed_n or 1)
                 )
+                self.btn_manage_pcr7.set_sensitive(True)
                 self.btn_authorize_pcr7.set_sensitive(True)
+                self.btn_authorize_pcr7.add_css_class("suggested-action")
             else:
                 self.row_pcr7_boots.set_subtitle(
                     _("Current: %s • Sealed: %d boot(s) • Configured: %d/8")
                     % (pcr7_prefix, pcr7_sealed_n, pcr7_cfg_n)
                 )
+                self.btn_manage_pcr7.set_sensitive(True)
                 self.btn_authorize_pcr7.set_sensitive(bool(pcr7_cur))
+                self.btn_authorize_pcr7.remove_css_class("suggested-action")
 
             da_rec = int(self.state.get("da_recovery_time", 600))
             da_lock = int(self.state.get("da_lockout_recovery", 86400))
@@ -1737,20 +1767,11 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
             self._updating_ui = False
             self._show_alert(_("COSMIC Panel Update Failed"), str(exc))
 
+    def on_manage_pcr7_clicked(self, btn):
+        Pcr7ProfilesDialog(self).present()
+
     def on_authorize_pcr7_clicked(self, btn):
-        btn.set_sensitive(False)
-
-        def on_done(ok, msg):
-            btn.set_sensitive(True)
-            if ok:
-                self.refresh_ui_async()
-                self.add_toast(Adw.Toast.new(_("Current boot PCR 7 added. Re-enroll your PIN to seal the updated boot list.")))
-                EnrollPinDialog(self).present()
-            else:
-                self._show_alert(_("PCR 7 Profile Update Failed"), msg or _("Failed to run tpm-pin-ctl pcr7 add."))
-            return GLib.SOURCE_REMOVE
-
-        self.run_ctl_async(["pcr7", "add"], on_done, need_root=True)
+        EnrollPinDialog(self, authorize_pcr7=True).present()
 
     def on_reset_da_clicked(self, btn):
         def execute_reset(lockout_auth=None):
@@ -1790,7 +1811,15 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
     def on_setup_pin_clicked(self, btn):
         if self.state.get("is_enrolled", False):
-            ChangePinDialog(self).present()
+            pcr7_mismatch = (
+                self.state.get("pcr7_bound", False)
+                and self.state.get("pcr7_match_checked", False)
+                and not self.state.get("pcr7_matches", False)
+            )
+            if pcr7_mismatch:
+                EnrollPinDialog(self, authorize_pcr7=True).present()
+            else:
+                ChangePinDialog(self).present()
         else:
             EnrollPinDialog(self).present()
 
@@ -2117,11 +2146,16 @@ class TpmPinMainWindow(Adw.ApplicationWindow):
 
 
 class EnrollPinDialog(Adw.Window):
-    def __init__(self, parent_win):
+    def __init__(self, parent_win, authorize_pcr7=False, on_completed=None):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
-        self.set_title(_("Re-enroll PIN") if parent_win.state.get("is_enrolled", False) else _("Set Up PIN"))
+        self.authorize_pcr7 = bool(authorize_pcr7)
+        self._on_completed = on_completed
+        if self.authorize_pcr7:
+            self.set_title(_("Authorize Boot & Re-seal PIN"))
+        else:
+            self.set_title(_("Re-enroll PIN") if parent_win.state.get("is_enrolled", False) else _("Set Up PIN"))
         self.set_default_size(480, 520)
         self.parent_win = parent_win
         self.need_pwd = bool(self.parent_win.state.get("enable_keyring_unlock", True))
@@ -2135,9 +2169,15 @@ class EnrollPinDialog(Adw.Window):
 
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
-        grp.set_title(_("Enter PIN Details"))
-        if self.need_pwd:
-            grp.set_description(_("Your current login password is verified locally and sealed inside the TPM for keyring auto-unlock."))
+        if self.authorize_pcr7:
+            grp.set_title(_("Authorize Current Boot Profile"))
+            grp.set_description(
+                _("Records this boot's Secure Boot PCR 7 alongside existing boot profile(s) and re-seals your PIN in a single step.")
+            )
+        else:
+            grp.set_title(_("Enter PIN Details"))
+            if self.need_pwd:
+                grp.set_description(_("Your current login password is verified locally and sealed inside the TPM for keyring auto-unlock."))
 
         self.row_owner_auth = Adw.PasswordEntryRow()
         self.row_owner_auth.set_title(_("TPM Owner Hierarchy Password"))
@@ -2183,7 +2223,7 @@ class EnrollPinDialog(Adw.Window):
         self.btn_cancel.connect("clicked", lambda b: self.close())
         btn_box.append(self.btn_cancel)
 
-        self.btn_save = Gtk.Button(label=_("Save PIN"))
+        self.btn_save = Gtk.Button(label=_("Authorize & Seal PIN") if self.authorize_pcr7 else _("Save PIN"))
         self.btn_save.add_css_class("suggested-action")
         self.btn_save.connect("clicked", self.on_save)
         btn_box.append(self.btn_save)
@@ -2243,6 +2283,8 @@ class EnrollPinDialog(Adw.Window):
 
         target_user = self.parent_win.state.get("user")
         cmd = ["enroll", "--user", target_user] if target_user and target_user != "unknown" else ["enroll"]
+        if self.authorize_pcr7:
+            cmd.append("--authorize-pcr7")
         if owner_auth:
             cmd += ["--owner-auth-stdin"]
             input_data = f"{owner_auth}\n{input_data}"
@@ -2254,7 +2296,14 @@ class EnrollPinDialog(Adw.Window):
             if ok:
                 self.close()
                 self.parent_win.refresh_ui_async()
-                self.parent_win.add_toast(Adw.Toast.new(_("PIN enrolled and sealed in TPM 2.0.")))
+                toast_msg = (
+                    _("Boot profile authorized and PIN sealed in TPM 2.0.")
+                    if self.authorize_pcr7
+                    else _("PIN enrolled and sealed in TPM 2.0.")
+                )
+                self.parent_win.add_toast(Adw.Toast.new(toast_msg))
+                if callable(self._on_completed):
+                    self._on_completed()
             else:
                 self._show_err(_("Enrollment failed: %s") % msg)
             return GLib.SOURCE_REMOVE
@@ -2272,13 +2321,14 @@ class EnrollPinDialog(Adw.Window):
 
 
 class ChangePinDialog(Adw.Window):
-    def __init__(self, parent_win):
+    def __init__(self, parent_win, on_completed=None):
         super().__init__()
         self.set_transient_for(parent_win)
         self.set_modal(True)
         self.set_title(_("Change PIN"))
         self.set_default_size(520, 480)
         self.parent_win = parent_win
+        self._on_completed = on_completed
         self.need_owner_auth = bool(self.parent_win.state.get("owner_auth_set", False))
         self._busy = False
         self.connect("close-request", lambda *_: self._busy)
@@ -2415,6 +2465,8 @@ class ChangePinDialog(Adw.Window):
             if ok:
                 self.close()
                 self.parent_win.add_toast(Adw.Toast.new(_("PIN changed and re-sealed in TPM 2.0.")))
+                if callable(self._on_completed):
+                    self._on_completed()
             else:
                 self._show_err(msg or _("Failed to change PIN."))
             return GLib.SOURCE_REMOVE
@@ -2425,6 +2477,349 @@ class ChangePinDialog(Adw.Window):
         dialog = Adw.MessageDialog(
             transient_for=self,
             heading=_("Change PIN Failed"),
+            body=msg
+        )
+        dialog.add_response("ok", _("OK"))
+        dialog.present()
+
+
+class Pcr7ProfilesDialog(Adw.Window):
+    def __init__(self, parent_win):
+        super().__init__()
+        self.set_transient_for(parent_win)
+        self.set_modal(True)
+        self.set_title(_("Authorized Boot Profiles (PCR 7)"))
+        self.set_default_size(580, 580)
+        self.parent_win = parent_win
+        self._busy = False
+        self._closed = False
+        self._profile_rows = []
+        self._data = {}
+
+        def _on_close_req(*_):
+            if self._busy:
+                return True
+            self._closed = True
+            return False
+
+        self.connect("close-request", _on_close_req)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self.btn_refresh.set_tooltip_text(_("Refresh PCR 7 Profiles"))
+        self.btn_refresh.connect("clicked", lambda *_: self.refresh())
+        header.pack_end(self.btn_refresh)
+        toolbar.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+
+        self.grp_active = Adw.PreferencesGroup()
+        self.grp_active.set_title(_("Active Boot PCR 7"))
+        self.grp_active.set_description(
+            _("Each UEFI boot path or kernel/bootloader signing chain produces a SHA-256 PCR 7 measurement.")
+        )
+        self.row_current = Adw.ActionRow()
+        self.row_current.set_use_markup(False)
+        self.row_current.set_title(_("Loading current PCR 7…"))
+        self.btn_copy_cur = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+        self.btn_copy_cur.set_valign(Gtk.Align.CENTER)
+        self.btn_copy_cur.set_tooltip_text(_("Copy full SHA-256 digest"))
+        self.btn_copy_cur.connect("clicked", lambda *_: self._copy_digest(self._data.get("pcr7_current", "")))
+        self.row_current.add_suffix(self.btn_copy_cur)
+        self.btn_auth_cur = Gtk.Button(label=_("Authorize & Re-seal"))
+        self.btn_auth_cur.set_valign(Gtk.Align.CENTER)
+        self.btn_auth_cur.connect("clicked", self._on_authorize_cur)
+        self.row_current.add_suffix(self.btn_auth_cur)
+        self.grp_active.add(self.row_current)
+        page.add(self.grp_active)
+
+        self.grp_profiles = Adw.PreferencesGroup()
+        self.grp_profiles.set_title(_("Authorized Boot Profiles"))
+        self.grp_profiles.set_description(_("Up to 8 SHA-256 PCR 7 digests can be bound simultaneously via TPM2_PolicyOR."))
+        page.add(self.grp_profiles)
+
+        self.grp_manage = Adw.PreferencesGroup()
+        self.grp_manage.set_title(_("Add or Reset Profiles"))
+
+        self.entry_digest = Adw.EntryRow()
+        self.entry_digest.set_title(_("Add SHA-256 PCR 7 Digest (64 hex)"))
+        self.entry_digest.connect("entry-activated", self._on_add_digest)
+        self.btn_add_digest = Gtk.Button(label=_("Add"))
+        self.btn_add_digest.set_valign(Gtk.Align.CENTER)
+        self.btn_add_digest.connect("clicked", self._on_add_digest)
+        self.entry_digest.add_suffix(self.btn_add_digest)
+        self.grp_manage.add(self.entry_digest)
+
+        self.row_clear = Adw.ActionRow()
+        self.row_clear.set_use_markup(False)
+        self.row_clear.set_title(_("Clear Configured Profiles"))
+        self.row_clear.set_subtitle(_("Removes all entries from pcr7_digests in config.conf (re-seal to apply)"))
+        self.btn_clear = Gtk.Button(label=_("Clear All"))
+        self.btn_clear.add_css_class("destructive-action")
+        self.btn_clear.set_valign(Gtk.Align.CENTER)
+        self.btn_clear.connect("clicked", self._on_clear_all)
+        self.row_clear.add_suffix(self.btn_clear)
+        self.grp_manage.add(self.row_clear)
+
+        page.add(self.grp_manage)
+        toolbar.set_content(page)
+        self.toast_overlay.set_child(toolbar)
+        self.set_content(self.toast_overlay)
+
+        self.refresh()
+
+    def _copy_digest(self, hex_str):
+        val = (hex_str or "").strip().upper()
+        if not val:
+            return
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(val)
+            self.toast_overlay.add_toast(Adw.Toast.new(_("SHA-256 digest copied to clipboard.")))
+
+    def _clear_profile_rows(self):
+        for r in self._profile_rows:
+            self.grp_profiles.remove(r)
+        self._profile_rows.clear()
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        self.btn_refresh.set_sensitive(not busy)
+        self.btn_add_digest.set_sensitive(not busy)
+        self.btn_auth_cur.set_sensitive(not busy and bool(self._data.get("pcr7_current")))
+        self.btn_clear.set_sensitive(not busy and bool(self._data.get("configured_digests")))
+
+    def refresh(self):
+        target_user = self.parent_win.state.get("user")
+        cmd = ["pcr7", "list", "--json"]
+        if target_user and target_user != "unknown":
+            cmd += ["--user", target_user]
+        self.btn_refresh.set_sensitive(False)
+
+        def on_done(rc, out, err):
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            self.btn_refresh.set_sensitive(True)
+            if out.startswith("{"):
+                try:
+                    self._data = json.loads(out)
+                except Exception:
+                    self._data = {}
+            self._render()
+            return GLib.SOURCE_REMOVE
+
+        self.parent_win.run_ctl_raw_async(cmd, on_done, need_root=False)
+
+    def _render(self):
+        cur = (self._data.get("pcr7_current") or "").upper()
+        pcr7_bound = bool(self._data.get("pcr7_bound", False))
+        match_checked = bool(self._data.get("pcr7_match_checked", False))
+        matches = bool(self._data.get("pcr7_matches", False))
+        sealed = [d.upper() for d in self._data.get("sealed_digests", []) if d]
+        configured = [d.upper() for d in self._data.get("configured_digests", []) if d]
+        is_enrolled = bool(self.parent_win.state.get("is_enrolled", False))
+
+        if cur:
+            self.row_current.set_title(_short_digest(cur))
+            self.row_current.set_tooltip_text(cur)
+            if is_enrolled and pcr7_bound and match_checked:
+                sub = _("Matched by sealed TPM policy") if matches else _("MISMATCH — current boot is not authorized in sealed TPM policy")
+            elif is_enrolled and not pcr7_bound:
+                sub = _("PIN is currently enrolled without PCR 7 binding")
+            else:
+                sub = _("Current active boot SHA-256 PCR 7")
+            self.row_current.set_subtitle(sub)
+            self.btn_copy_cur.set_sensitive(True)
+            self.btn_auth_cur.set_sensitive(not self._busy)
+        else:
+            self.row_current.set_title(_("Unavailable"))
+            self.row_current.set_tooltip_text("")
+            self.row_current.set_subtitle(_("Could not read SHA-256 PCR 7 from TPM or sysfs"))
+            self.btn_copy_cur.set_sensitive(False)
+            self.btn_auth_cur.set_sensitive(False)
+
+        if is_enrolled and pcr7_bound and match_checked and not matches:
+            self.btn_auth_cur.add_css_class("suggested-action")
+        else:
+            self.btn_auth_cur.remove_css_class("suggested-action")
+
+        self._clear_profile_rows()
+        self.grp_profiles.set_title(_("Authorized Boot Profiles (%d / 8)") % len(configured))
+
+        cfg_set = set(configured)
+        sealed_set = set(sealed)
+        merged = []
+        seen = set()
+        for d in configured + sealed:
+            if d not in seen:
+                seen.add(d)
+                merged.append(d)
+
+        if not merged:
+            empty_row = Adw.ActionRow()
+            empty_row.set_use_markup(False)
+            empty_row.set_title(_("No multi-boot profiles configured"))
+            empty_row.set_subtitle(_("Enrollment binds only to the active boot unless additional PCR 7 profiles are added."))
+            self.grp_profiles.add(empty_row)
+            self._profile_rows.append(empty_row)
+        else:
+            for d in merged:
+                row = Adw.ActionRow()
+                row.set_use_markup(False)
+                row.set_title(_short_digest(d))
+                row.set_tooltip_text(d)
+                badges = []
+                if cur and d == cur:
+                    badges.append(_("Current Boot"))
+                if d in sealed_set:
+                    badges.append(_("Sealed in TPM"))
+                elif d in cfg_set:
+                    badges.append(_("Pending Re-seal"))
+                if d in sealed_set and d not in cfg_set:
+                    badges.append(_("Sealed Only"))
+                row.set_subtitle(" • ".join(badges))
+
+                btn_cp = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+                btn_cp.set_valign(Gtk.Align.CENTER)
+                btn_cp.set_tooltip_text(_("Copy full SHA-256 digest"))
+                btn_cp.connect("clicked", lambda _b, val=d: self._copy_digest(val))
+                row.add_suffix(btn_cp)
+
+                if d in cfg_set:
+                    btn_rm = Gtk.Button(label=_("Remove"))
+                    btn_rm.add_css_class("destructive-action")
+                    btn_rm.set_valign(Gtk.Align.CENTER)
+                    btn_rm.set_sensitive(not self._busy)
+                    btn_rm.connect("clicked", lambda _b, val=d: self._on_remove_digest(val))
+                    row.add_suffix(btn_rm)
+
+                self.grp_profiles.add(row)
+                self._profile_rows.append(row)
+
+        needs_reseal = is_enrolled and pcr7_bound and (
+            (bool(cfg_set) and cfg_set != sealed_set) or
+            (not cfg_set and len(sealed_set) > 1)
+        )
+        if needs_reseal:
+            sync_row = Adw.ActionRow()
+            sync_row.set_use_markup(False)
+            sync_row.set_title(_("TPM Blob Re-seal Needed"))
+            sync_row.set_subtitle(_("Configured profiles differ from the sealed TPM policy. Re-seal to apply changes."))
+            btn_reseal = Gtk.Button(label=_("Re-seal PIN"))
+            btn_reseal.add_css_class("suggested-action")
+            btn_reseal.set_valign(Gtk.Align.CENTER)
+            btn_reseal.connect("clicked", self._on_reseal_clicked)
+            sync_row.add_suffix(btn_reseal)
+            self.grp_profiles.add(sync_row)
+            self._profile_rows.append(sync_row)
+
+        self.btn_clear.set_sensitive((not self._busy) and bool(configured))
+
+    def _on_authorize_cur(self, btn):
+        EnrollPinDialog(self.parent_win, authorize_pcr7=True, on_completed=self.refresh).present()
+
+    def _on_reseal_clicked(self, btn):
+        match_checked = bool(self._data.get("pcr7_match_checked", False))
+        matches = bool(self._data.get("pcr7_matches", False))
+        if match_checked and matches:
+            ChangePinDialog(self.parent_win, on_completed=self.refresh).present()
+        else:
+            EnrollPinDialog(self.parent_win, authorize_pcr7=False, on_completed=self.refresh).present()
+
+    def _on_add_digest(self, widget):
+        if self._busy:
+            return
+        raw = self.entry_digest.get_text().strip().upper()
+        if not _is_valid_sha256_hex(raw):
+            self._show_err(_("Enter a valid 64-character hexadecimal SHA-256 PCR 7 digest."))
+            return
+        configured = [d.upper() for d in self._data.get("configured_digests", []) if d]
+        if raw in configured:
+            self.toast_overlay.add_toast(Adw.Toast.new(_("That PCR 7 digest is already configured.")))
+            return
+        if len(configured) >= 8:
+            self._show_err(_("Maximum of 8 authorized PCR 7 boot profiles already configured."))
+            return
+
+        self._set_busy(True)
+        target_user = self.parent_win.state.get("user")
+        cmd = ["pcr7", "add", "--digest", raw]
+        if target_user and target_user != "unknown":
+            cmd += ["--user", target_user]
+
+        def on_done(ok, msg):
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            self._set_busy(False)
+            if ok:
+                self.entry_digest.set_text("")
+                self.parent_win.refresh_ui_async()
+                self.refresh()
+                self.toast_overlay.add_toast(Adw.Toast.new(_("PCR 7 digest added. Re-seal your PIN to apply.")))
+            else:
+                self._show_err(msg or _("Failed to add PCR 7 digest."))
+            return GLib.SOURCE_REMOVE
+
+        self.parent_win.run_ctl_async(cmd, on_done, need_root=True)
+
+    def _on_remove_digest(self, hex_digest):
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def on_done(ok, msg):
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            self._set_busy(False)
+            if ok:
+                self.parent_win.refresh_ui_async()
+                self.refresh()
+                self.toast_overlay.add_toast(Adw.Toast.new(_("PCR 7 profile removed. Re-seal your PIN to apply.")))
+            else:
+                self._show_err(msg or _("Failed to remove PCR 7 profile."))
+            return GLib.SOURCE_REMOVE
+
+        self.parent_win.run_ctl_async(["pcr7", "remove", hex_digest], on_done, need_root=True)
+
+    def _on_clear_all(self, btn):
+        if self._busy:
+            return
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=_("Clear Configured PCR 7 Profiles?"),
+            body=_("This clears pcr7_digests in /etc/tpm-pin/config.conf. Re-seal your PIN afterwards to bind only to the active boot.")
+        )
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("clear", _("Clear All"))
+        dialog.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_resp(d, resp):
+            if resp == "clear":
+                self._set_busy(True)
+
+                def on_done(ok, msg):
+                    if self._closed:
+                        return GLib.SOURCE_REMOVE
+                    self._set_busy(False)
+                    if ok:
+                        self.parent_win.refresh_ui_async()
+                        self.refresh()
+                        self.toast_overlay.add_toast(Adw.Toast.new(_("Configured PCR 7 profiles cleared.")))
+                    else:
+                        self._show_err(msg or _("Failed to clear PCR 7 profiles."))
+                    return GLib.SOURCE_REMOVE
+
+                self.parent_win.run_ctl_async(["pcr7", "clear"], on_done, need_root=True)
+
+        dialog.connect("response", on_resp)
+        dialog.present()
+
+    def _show_err(self, msg):
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading=_("PCR 7 Profiles"),
             body=msg
         )
         dialog.add_response("ok", _("OK"))
@@ -2732,6 +3127,7 @@ def main():
             "  --verify          Open the Test PIN dialog (when enrolled)\n"
             "  --sync-keyring    Open the Sync Keyring Password dialog (when enrolled)\n"
             "  --setup           Open the Set Up PIN / Change PIN dialog\n"
+            "  --pcr7            Open the Authorized Boot Profiles (PCR 7) manager\n"
             "  -V, --version     Print application version and exit\n"
             "  -h, --help        Show this help message and exit\n"
         )

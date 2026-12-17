@@ -152,8 +152,15 @@ with tempfile.TemporaryDirectory() as tmp:
         "com.system76.CosmicPanelAppButton",
     ]
     assert right2 == ["com.system76.CosmicAppletStatusArea", "com.system76.CosmicAppletPower"]
+
+assert mod._is_valid_sha256_hex("3ec42da9bca3b220f0332ab4e97caed0290c35bcc2909cb8e6bf49c70aa12862")
+assert not mod._is_valid_sha256_hex("short")
+assert not mod._is_valid_sha256_hex("g" * 64)
+assert mod._short_digest("3ec42da9bca3b220f0332ab4e97caed0290c35bcc2909cb8e6bf49c70aa12862") == "3EC42DA9BCA3…0AA12862"
+assert hasattr(mod, "Pcr7ProfilesDialog")
 print("GUI help popovers & COSMIC panel unit tests: PASSED")
 PY
+./gui/tpm-pin-settings --help | grep -q -- "--pcr7"
 echo "Python syntax check: PASSED"
 
 echo ""
@@ -215,9 +222,11 @@ trap cleanup EXIT
 echo ""
 echo "=== CLI Smoke Tests ==="
 ./build/tpm-pin-ctl --version
+./build/tpm-pin-ctl --help | grep -q -- "--authorize-pcr7"
 ./build/tpm-pin-ctl status || true
 echo ""
 ./build/tpm-pin-ctl status --json | python3 -m json.tool
+./build/tpm-pin-ctl pcr7 list --json | python3 -m json.tool
 ./build/tpm-pin-ctl config list --json | python3 -m json.tool
 ./build/tpm-pin-ctl list --json | python3 -m json.tool
 (./build/tpm-pin-ctl doctor --json || true) | python3 -m json.tool

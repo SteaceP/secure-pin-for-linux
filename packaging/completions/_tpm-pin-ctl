@@ -51,7 +51,10 @@ _tpm_pin_ctl() {
         doctor)
             _arguments '--json[Output JSON]' '--strict[Fail on warnings as well as errors]' '--user[Target username]:username:_users'
             ;;
-        enroll|change-pin|sync-keyring)
+        enroll)
+            _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:' '--password[Login password]:password:' '--authorize-pcr7[Keep previous PCR 7 boot profile(s) alongside active boot]' '--owner-auth[TPM Owner hierarchy password]:password:' '--owner-auth-stdin[Read TPM Owner hierarchy password from stdin]'
+            ;;
+        change-pin|sync-keyring)
             _arguments '--user[Target username]:username:_users' '--pin[PIN value]:pin:' '--password[Login password]:password:' '--owner-auth[TPM Owner hierarchy password]:password:' '--owner-auth-stdin[Read TPM Owner hierarchy password from stdin]'
             ;;
         verify)

@@ -43,6 +43,11 @@ Open the
 .B Change PIN
 dialog.
 .TP
+.B \-\-pcr7
+Open the
+.B Authorized Boot Profiles (PCR 7)
+manager dialog to inspect, authorize, add, or remove multi-boot PCR 7 digests.
+.TP
 .B \-V\fR, \fB\-\-version
 Print the application version and exit.
 .TP
@@ -60,7 +65,8 @@ Enrolled Users list.
 .TP
 .B Security & TPM
 Configures PIN complexity policies (digits-only enforcement, sequential/repeating
-pattern blocking, min/max lengths), UEFI Secure Boot PCR 7 binding, hardware TPM
+pattern blocking, min/max lengths), UEFI Secure Boot PCR 7 binding, multi-boot
+PCR 7 profile management (\fBAuthorize Boot\fP and \fBManage...\fP), hardware TPM
 Dictionary Attack lockout counters, cooldown timers, and lockout reset.
 .TP
 .B Diagnostics
